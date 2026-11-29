@@ -292,6 +292,32 @@ export class StatementTracker {
   }
 }
 
+/** A JSON string literal. The two alternatives cannot match the same character, so this is linear. */
+const JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
+
+/**
+ * A Jupyter notebook keeps cell source and saved output as JSON strings, so a printed key sits behind escapes
+ * (a line break written as backslash-n runs into the key, a quote is written as backslash-quote). Decodes each
+ * string on the line that holds an escape and judges its lines. Returns a fixed label or null, never any text.
+ */
+export function classifyNotebookLine(path: string, line: string): Label | null {
+  if (!path.toLowerCase().endsWith(".ipynb") || !line.includes("\\")) return null;
+  for (const [literal] of line.matchAll(JSON_STRING)) {
+    if (!literal.includes("\\")) continue;
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(literal);
+    } catch {
+      continue;
+    }
+    for (const part of String(decoded).split(/[\r\n\t]+/)) {
+      const label = classifyLine(part);
+      if (label) return label;
+    }
+  }
+  return null;
+}
+
 /**
  * Scans file contents for known key formats and high-entropy values next to secret-like words. Tracked `.env*`
  * files are flagged by name and never opened. A finding holds the path, line and a fixed label, never any part
@@ -324,7 +350,8 @@ export function scanSecrets(root: string, entries: DenyEntry[] = [], listing?: R
     const tracker = new StatementTracker();
     lines.forEach((line, i) => {
       const previous = i > 0 ? lines[i - 1] : "";
-      const label = tracker.classify(line); // every line goes in, allowed or not, so a statement is followed across it
+      // every line goes in, allowed or not, so a statement is followed across it
+      const label = tracker.classify(line) ?? classifyNotebookLine(f.path, line);
       if (isAllowed(line, previous) || !label) return;
       findings.push({
         category: "secret",

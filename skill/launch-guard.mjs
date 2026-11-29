@@ -1213,6 +1213,27 @@ var StatementTracker = class {
     }
   }
 };
+var JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
+function classifyNotebookLine(path, line) {
+  if (!path.toLowerCase().endsWith(".ipynb") || !line.includes("\\"))
+    return null;
+  for (const [literal] of line.matchAll(JSON_STRING)) {
+    if (!literal.includes("\\"))
+      continue;
+    let decoded;
+    try {
+      decoded = JSON.parse(literal);
+    } catch {
+      continue;
+    }
+    for (const part of String(decoded).split(/[\r\n\t]+/)) {
+      const label = classifyLine(part);
+      if (label)
+        return label;
+    }
+  }
+  return null;
+}
 function scanSecrets(root, entries = [], listing) {
   const findings = [];
   for (const f of listing ?? listRepoFiles(root, isEnvFile)) {
@@ -1240,7 +1261,7 @@ function scanSecrets(root, entries = [], listing) {
     const tracker = new StatementTracker();
     lines2.forEach((line, i) => {
       const previous = i > 0 ? lines2[i - 1] : "";
-      const label = tracker.classify(line);
+      const label = tracker.classify(line) ?? classifyNotebookLine(f.path, line);
       if (isAllowed(line, previous) || !label)
         return;
       findings.push({
@@ -1404,7 +1425,7 @@ function scanPatch(sha, patch, entries, out) {
       if (kind === "+") {
         newLeft--;
         const n = lineNo++;
-        const label = tracker.classify(text);
+        const label = tracker.classify(text) ?? (path === null ? null : classifyNotebookLine(path, text));
         if (path !== null && !isAllowed(text, previous)) {
           if (label !== null) {
             out.push(hit(`${sha}:${displayPath(path, entries)}`, "secret in history", null, n, path));

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Secrets saved in Jupyter notebooks are now found** (issue 28). In a `.ipynb` file, a key printed into cell output or typed in cell source could hide behind JSON escapes (a line break or quote written with a backslash) and pass the scan. The repository and history scans now decode those strings and report the file and line, never the value. Other file types are read as before.
+
 ## 0.2.5 - 2026-11-16
 
 No change to the scanner or its output: the same command, flags and exit codes as 0.2.4. This release adds the GitHub Action under a version tag and brings the packaged README up to date.

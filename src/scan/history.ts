@@ -5,7 +5,7 @@ import { GIT_HEAVY_TIMEOUT_MS, GIT_QUICK_TIMEOUT_MS, isTimeout } from "../gitTim
 import { cleanText, displayPath } from "../denylist.js";
 import type { DenyEntry } from "../denylist.js";
 import type { Finding, Label } from "../types.js";
-import { StatementTracker } from "./secrets.js";
+import { classifyNotebookLine, StatementTracker } from "./secrets.js";
 import { matchingEntries } from "./terms.js";
 
 /** Commits read per `git log` call, so no single call returns an unbounded amount of text. */
@@ -93,7 +93,8 @@ function scanPatch(sha: string, patch: string[], entries: DenyEntry[], out: Find
       if (kind === "+") {
         newLeft--;
         const n = lineNo++;
-        const label = tracker.classify(text); // every added line goes in, so a statement is followed across it
+        // every added line goes in, so a statement is followed across it
+        const label = tracker.classify(text) ?? (path === null ? null : classifyNotebookLine(path, text));
         if (path !== null && !isAllowed(text, previous)) {
           if (label !== null) {
             out.push(hit(`${sha}:${displayPath(path, entries)}`, "secret in history", null, n, path));
