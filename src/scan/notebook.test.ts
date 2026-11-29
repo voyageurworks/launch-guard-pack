@@ -64,6 +64,13 @@ describe("secrets in Jupyter notebooks", () => {
     expect(scan("broken.ipynb", '"unterminated \\\n{"a": "\\q"}\n')).toEqual([]);
   });
 
+  it("stays fast on a long line of quotes that never close", () => {
+    const line = String.fromCharCode(92, 34).repeat(100_000);
+    const started = Date.now();
+    expect(scan("hostile.ipynb", line)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(2000);
+  }, SLOW);
+
   it("does not change how other files are read", () => {
     expect(scan("log.json", JSON.stringify({ text: `loading\n${FAKE_AWS}` }))).toEqual([]);
   });

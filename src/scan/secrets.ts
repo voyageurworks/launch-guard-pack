@@ -292,8 +292,20 @@ export class StatementTracker {
   }
 }
 
-/** A JSON string literal. The two alternatives cannot match the same character, so this is linear. */
-const JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
+/**
+ * The JSON string literals on a line, found in one pass. A regular expression retries at every quote after a string
+ * that never closes, which takes quadratic time on a crafted line; this stops at the first one that does not close.
+ */
+function* jsonStrings(line: string): Generator<string> {
+  let open = line.indexOf('"');
+  while (open >= 0) {
+    let end = open + 1;
+    while (end < line.length && line[end] !== '"') end += line[end] === "\\" ? 2 : 1;
+    if (end >= line.length) return;
+    yield line.slice(open, end + 1);
+    open = line.indexOf('"', end + 1);
+  }
+}
 
 /**
  * A Jupyter notebook keeps cell source and saved output as JSON strings, so a printed key sits behind escapes
@@ -302,7 +314,7 @@ const JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
  */
 export function classifyNotebookLine(path: string, line: string): Label | null {
   if (!path.toLowerCase().endsWith(".ipynb") || !line.includes("\\")) return null;
-  for (const [literal] of line.matchAll(JSON_STRING)) {
+  for (const literal of jsonStrings(line)) {
     if (!literal.includes("\\")) continue;
     let decoded: unknown;
     try {

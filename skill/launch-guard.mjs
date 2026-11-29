@@ -1213,11 +1213,22 @@ var StatementTracker = class {
     }
   }
 };
-var JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
+function* jsonStrings(line) {
+  let open = line.indexOf('"');
+  while (open >= 0) {
+    let end = open + 1;
+    while (end < line.length && line[end] !== '"')
+      end += line[end] === "\\" ? 2 : 1;
+    if (end >= line.length)
+      return;
+    yield line.slice(open, end + 1);
+    open = line.indexOf('"', end + 1);
+  }
+}
 function classifyNotebookLine(path, line) {
   if (!path.toLowerCase().endsWith(".ipynb") || !line.includes("\\"))
     return null;
-  for (const [literal] of line.matchAll(JSON_STRING)) {
+  for (const literal of jsonStrings(line)) {
     if (!literal.includes("\\"))
       continue;
     let decoded;
