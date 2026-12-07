@@ -322,7 +322,8 @@ export function classifyNotebookLine(path: string, line: string): Label | null {
     } catch {
       continue;
     }
-    for (const part of String(decoded).split(/[\r\n\t]+/)) {
+    // A tab stays: it often separates a key word from its value.
+    for (const part of String(decoded).split(/[\r\n]+/)) {
       const label = classifyLine(part);
       if (label) return label;
     }

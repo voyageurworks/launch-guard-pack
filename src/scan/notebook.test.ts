@@ -71,6 +71,19 @@ describe("secrets in Jupyter notebooks", () => {
     expect(Date.now() - started).toBeLessThan(2000);
   }, SLOW);
 
+  it("keeps a keyword with the value a tab away from it", () => {
+    const text = notebook(["print(config)"], [`api_key:\t${HIGH_ENTROPY}\n`]);
+    expect(scan("tab.ipynb", text)).toHaveLength(1);
+  });
+
+  it("reads a notebook made large by saved pictures, which other files that size are not", () => {
+    const picture = "iVBORw0KGgo" + "AAAANSUhEUgAAAAEAAAAB".repeat(60_000) + "\n";
+    const text = notebook(["plot()"], [picture, `loading\n${FAKE_AWS}\n`]);
+    expect(text.length).toBeGreaterThan(1024 * 1024);
+    expect(scan("plots.ipynb", text)).toMatchObject([{ severity: "block", line: lineOf(text, FAKE_AWS) }]);
+    expect(scan("plots.txt", text)).toEqual([]);
+  }, SLOW);
+
   it("does not change how other files are read", () => {
     expect(scan("log.json", JSON.stringify({ text: `loading\n${FAKE_AWS}` }))).toEqual([]);
   });

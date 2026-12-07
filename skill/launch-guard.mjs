@@ -94,6 +94,7 @@ import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync } fro
 import { basename, join as join2 } from "node:path";
 var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist"]);
 var MAX_BYTES = 1024 * 1024;
+var MAX_NOTEBOOK_BYTES = 10 * 1024 * 1024;
 var SNIFF_BYTES = 8192;
 var ENV_FILE = /^\.env/i;
 var ENV_TEMPLATES = /* @__PURE__ */ new Set([".env.example", ".env.sample", ".env.template"]);
@@ -136,7 +137,7 @@ function listRepoFiles(root, neverOpen, options = {}) {
         return { path, skipped: "symlink" };
       if (!st.isFile())
         return void 0;
-      if (st.size > MAX_BYTES)
+      if (st.size > (path.toLowerCase().endsWith(".ipynb") ? MAX_NOTEBOOK_BYTES : MAX_BYTES))
         return { path, skipped: "large" };
       if (neverOpen?.(path))
         return { path };
@@ -1237,7 +1238,7 @@ function classifyNotebookLine(path, line) {
     } catch {
       continue;
     }
-    for (const part of String(decoded).split(/[\r\n\t]+/)) {
+    for (const part of String(decoded).split(/[\r\n]+/)) {
       const label = classifyLine(part);
       if (label)
         return label;
