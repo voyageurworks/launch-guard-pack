@@ -11,6 +11,8 @@ import { matchingEntries } from "./terms.js";
 /** Commits read per `git log` call, so no single call returns an unbounded amount of text. */
 const BATCH = 100;
 const MAX_BUFFER = 256 * 1024 * 1024;
+/** Files shown as binary that are looked at, one git call each; beyond this the history counts as not fully read. */
+const MAX_BINARY_CHECKS = 500;
 
 const SEP = "\u0000";
 const FULL_SHA = /^[0-9a-f]{40,64}$/;
@@ -76,10 +78,30 @@ function scanText(text: string, where: string, entries: DenyEntry[], out: Findin
   for (const e of matchingEntries(text, entries)) out.push(hit(where, "term in history", e.entry, null));
 }
 
-const RAW_LINE = /^:\d{6} \d{6} [0-9a-f]+\.* [0-9a-f]+\.* ([A-Z])\d*\t(.*)$/;
+const RAW_LINE = /^:\d{6} \d{6} [0-9a-f]+\.* ([0-9a-f]+)\.* ([A-Z])\d*\t(.*)$/;
 
-/** Scans one commit's raw name list and patch: every touched path against the list, added lines for secrets and terms. */
-function scanPatch(sha: string, patch: string[], entries: DenyEntry[], out: Finding[]): void {
+/**
+ * git calls a changed file binary when it holds a NUL byte or when an attribute (`-diff`, `binary`) says so. One without a
+ * NUL byte is text of which no line was read. True also when there are too many to look at, or one cannot be read.
+ */
+function hidesText(root: string, blobs: string[], maxBuffer: number): boolean {
+  if (blobs.length > MAX_BINARY_CHECKS) return true;
+  return blobs.some((id) => {
+    try {
+      const text = git(root, ["cat-file", "blob", id], maxBuffer);
+      return text !== "" && !text.slice(0, 8000).includes(SEP);
+    } catch {
+      return true;
+    }
+  });
+}
+
+/**
+ * Scans one commit's raw name list and patch: every touched path against the list, added lines for secrets and terms.
+ * The ids of files git showed only as "binary" are added to `binaries`.
+ */
+function scanPatch(sha: string, patch: string[], entries: DenyEntry[], out: Finding[], binaries: Set<string>): void {
+  const blobs = new Map<string, string>();
   let path: string | null = null;
   let oldLeft = 0;
   let newLeft = 0;
@@ -117,15 +139,20 @@ function scanPatch(sha: string, patch: string[], entries: DenyEntry[], out: Find
     const rawLine = RAW_LINE.exec(raw);
     if (rawLine) {
       // Name-only information: present for renames, empty files, mode changes and binaries, which have no +++ line.
-      if (rawLine[1] !== "D") {
-        let p = rawLine[2].split("\t").pop() ?? "";
+      if (rawLine[2] !== "D") {
+        let p = rawLine[3].split("\t").pop() ?? "";
         if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
+        blobs.set(p, rawLine[1]);
         for (const e of matchingEntries(cleanText(p), entries)) {
           out.push(hit(`${sha}:${displayPath(p, entries)}`, "path matches list", e.entry, null));
         }
       }
     } else if (raw.startsWith("diff --git ")) {
       path = null;
+    } else if (raw.startsWith("Binary files ")) {
+      const shown = /^Binary files .* and ("?)b\/(.*)\1 differ$/.exec(raw);
+      const blob = shown && blobs.get(shown[2]);
+      if (blob) binaries.add(blob);
     } else if (raw.startsWith("+++ ")) {
       path = newPath(raw.slice(4));
     } else {
@@ -227,6 +254,7 @@ export function scanHistory(root: string, entries: DenyEntry[], options: History
   }
 
   let timedOut = false;
+  const binaries = new Set<string>();
   /** Reads and scans these commits; returns the number of commits that could not be used (0 when all were). */
   const scanBatch = (list: string[]): number => {
     let text: string;
@@ -251,7 +279,7 @@ export function scanHistory(root: string, entries: DenyEntry[], options: History
       for (const field of [an, ae, cn, ce]) for (const e of matchingEntries(field, entries)) authorEntries.add(e.entry);
       for (const entry of [...authorEntries].sort((a, b) => a - b)) out.push(hit(`${sha}:author`, "term in history", entry, null));
       scanText(rest.join(SEP), `${sha}:message`, entries, out);
-      scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out);
+      scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out, binaries);
     }
     return bad + Math.max(0, list.length - seen);
   };
@@ -277,6 +305,8 @@ export function scanHistory(root: string, entries: DenyEntry[], options: History
     }
     if (timedOut) break;
   }
+
+  if (!incomplete) incomplete = hidesText(root, [...binaries], maxBuffer);
 
   const seenKeys = new Set<string>();
   const unique = out.filter((f) => {

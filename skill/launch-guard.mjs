@@ -1373,6 +1373,7 @@ function scanTerms(root, entries, listFile, listing) {
 // dist/scan/history.js
 var BATCH = 100;
 var MAX_BUFFER = 256 * 1024 * 1024;
+var MAX_BINARY_CHECKS = 500;
 var SEP = "\0";
 var FULL_SHA = /^[0-9a-f]{40,64}$/;
 var SHORT_SHA = /^[0-9a-f]{4,64}$/;
@@ -1422,8 +1423,21 @@ function scanText(text, where, entries, out) {
   for (const e of matchingEntries(text, entries))
     out.push(hit(where, "term in history", e.entry, null));
 }
-var RAW_LINE = /^:\d{6} \d{6} [0-9a-f]+\.* [0-9a-f]+\.* ([A-Z])\d*\t(.*)$/;
-function scanPatch(sha, patch, entries, out) {
+var RAW_LINE = /^:\d{6} \d{6} [0-9a-f]+\.* ([0-9a-f]+)\.* ([A-Z])\d*\t(.*)$/;
+function hidesText(root, blobs, maxBuffer) {
+  if (blobs.length > MAX_BINARY_CHECKS)
+    return true;
+  return blobs.some((id) => {
+    try {
+      const text = git(root, ["cat-file", "blob", id], maxBuffer);
+      return text !== "" && !text.slice(0, 8e3).includes(SEP);
+    } catch {
+      return true;
+    }
+  });
+}
+function scanPatch(sha, patch, entries, out, binaries) {
+  const blobs = /* @__PURE__ */ new Map();
   let path = null;
   let oldLeft = 0;
   let newLeft = 0;
@@ -1460,16 +1474,22 @@ function scanPatch(sha, patch, entries, out) {
     }
     const rawLine = RAW_LINE.exec(raw);
     if (rawLine) {
-      if (rawLine[1] !== "D") {
-        let p = rawLine[2].split("	").pop() ?? "";
+      if (rawLine[2] !== "D") {
+        let p = rawLine[3].split("	").pop() ?? "";
         if (p.startsWith('"') && p.endsWith('"'))
           p = p.slice(1, -1);
+        blobs.set(p, rawLine[1]);
         for (const e of matchingEntries(cleanText(p), entries)) {
           out.push(hit(`${sha}:${displayPath(p, entries)}`, "path matches list", e.entry, null));
         }
       }
     } else if (raw.startsWith("diff --git ")) {
       path = null;
+    } else if (raw.startsWith("Binary files ")) {
+      const shown = /^Binary files .* and ("?)b\/(.*)\1 differ$/.exec(raw);
+      const blob = shown && blobs.get(shown[2]);
+      if (blob)
+        binaries.add(blob);
     } else if (raw.startsWith("+++ ")) {
       path = newPath(raw.slice(4));
     } else {
@@ -1572,6 +1592,7 @@ function scanHistory(root, entries, options = {}) {
     incomplete = true;
   }
   let timedOut = false;
+  const binaries = /* @__PURE__ */ new Set();
   const scanBatch = (list) => {
     let text;
     try {
@@ -1599,7 +1620,7 @@ function scanHistory(root, entries, options = {}) {
       for (const entry of [...authorEntries].sort((a, b) => a - b))
         out.push(hit(`${sha}:author`, "term in history", entry, null));
       scanText(rest.join(SEP), `${sha}:message`, entries, out);
-      scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out);
+      scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out, binaries);
     }
     return bad + Math.max(0, list.length - seen);
   };
@@ -1625,6 +1646,8 @@ function scanHistory(root, entries, options = {}) {
     if (timedOut)
       break;
   }
+  if (!incomplete)
+    incomplete = hidesText(root, [...binaries], maxBuffer);
   const seenKeys = /* @__PURE__ */ new Set();
   const unique = out.filter((f) => {
     const key = `${f.file}|${f.line}|${f.label}|${f.entry}`;
