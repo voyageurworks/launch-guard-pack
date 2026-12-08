@@ -1994,10 +1994,12 @@ var USAGE2 = [
   "                print what a report label means and what to do about it (the label is the text in a finding,",
   '                for example "secret format"); an unknown label lists the known ones',
   "  --help        show this text",
+  "  --version     print the version",
   "",
   "Exit codes: 0 no blocking findings, 1 at least one blocking finding, 2 usage or setup problem.",
   ""
 ].join("\n");
+var VERSION = "0.2.6";
 var HINT = "Usage: launch-guard setup | launch-guard [path] [--list <file>] [--offline] [--json] [--pack] [--fail-on <block|warn>] [--init-list [file]] [--print-hook] [--explain <label>] [--help]\n";
 var FAIL_LABEL = `launch-guard: unknown label. Known labels:
 ${Object.keys(EXPLAIN).map((l) => `  ${l}`).join("\n")}
@@ -2216,6 +2218,11 @@ async function run(argv, io, scanners) {
     } finally {
       terminal?.close();
     }
+  }
+  if (argv.length === 1 && (argv[0] === "--version" || argv[0] === "-v")) {
+    io.out(`${VERSION}
+`);
+    return 0;
   }
   const args = parseArgs(argv);
   if (args === null) {

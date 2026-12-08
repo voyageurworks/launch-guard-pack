@@ -81,10 +81,14 @@ const USAGE = [
   "                print what a report label means and what to do about it (the label is the text in a finding,",
   "                for example \"secret format\"); an unknown label lists the known ones",
   "  --help        show this text",
+  "  --version     print the version",
   "",
   "Exit codes: 0 no blocking findings, 1 at least one blocking finding, 2 usage or setup problem.",
   "",
 ].join("\n");
+
+/** Written here because the one-file skill bundle has no package.json beside it; a test keeps the two equal. */
+const VERSION = "0.2.6";
 
 const HINT = "Usage: launch-guard setup | launch-guard [path] [--list <file>] [--offline] [--json] [--pack] [--fail-on <block|warn>] [--init-list [file]] [--print-hook] [--explain <label>] [--help]\n";
 const FAIL_LABEL = `launch-guard: unknown label. Known labels:\n${Object.keys(EXPLAIN).map((l) => `  ${l}`).join("\n")}\n`;
@@ -320,6 +324,10 @@ async function run(argv: string[], io: Io, scanners: Scanners): Promise<0 | 1 | 
     } finally {
       terminal?.close();
     }
+  }
+  if (argv.length === 1 && (argv[0] === "--version" || argv[0] === "-v")) {
+    io.out(`${VERSION}\n`);
+    return 0;
   }
   const args = parseArgs(argv);
   if (args === null) {
