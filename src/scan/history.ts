@@ -11,8 +11,9 @@ import { matchingEntries } from "./terms.js";
 /** Commits read per `git log` call, so no single call returns an unbounded amount of text. */
 const BATCH = 100;
 const MAX_BUFFER = 256 * 1024 * 1024;
-/** Files shown as binary that are looked at, one git call each; beyond this the history counts as not fully read. */
+/** Files shown as binary that are looked at; beyond this the history counts as not fully read. */
 const MAX_BINARY_CHECKS = 500;
+const BINARY_BATCH = 50;
 
 const SEP = "\u0000";
 const FULL_SHA = /^[0-9a-f]{40,64}$/;
@@ -86,14 +87,33 @@ const RAW_LINE = /^:\d{6} \d{6} [0-9a-f]+\.* ([0-9a-f]+)\.* ([A-Z])\d*\t(.*)$/;
  */
 function hidesText(root: string, blobs: string[], maxBuffer: number): boolean {
   if (blobs.length > MAX_BINARY_CHECKS) return true;
-  return blobs.some((id) => {
+  // Many files per git process: one process each costs seconds on Windows.
+  for (let at = 0; at < blobs.length; at += BINARY_BATCH) {
+    const ids = blobs.slice(at, at + BINARY_BATCH);
+    let out: Buffer;
     try {
-      const text = git(root, ["cat-file", "blob", id], maxBuffer);
-      return text !== "" && !text.slice(0, 8000).includes(SEP);
+      out = execFileSync("git", ["-c", "core.fsmonitor=false", "cat-file", "--batch"], {
+        cwd: root,
+        input: `${ids.join("\n")}\n`,
+        maxBuffer,
+        timeout: GIT_HEAVY_TIMEOUT_MS,
+        stdio: ["pipe", "pipe", "ignore"],
+      });
     } catch {
       return true;
     }
-  });
+    // Each answer is "<id> blob <size>", a line break, the bytes, and one more line break.
+    let pos = 0;
+    for (let i = 0; i < ids.length; i++) {
+      const end = out.indexOf(10, pos);
+      const head = end < 0 ? null : /^[0-9a-f]+ blob (\d+)$/.exec(out.toString("latin1", pos, end));
+      if (!head) return true;
+      const size = Number(head[1]);
+      if (size > 0 && !out.subarray(end + 1, end + 1 + Math.min(size, 8000)).includes(0)) return true;
+      pos = end + 1 + size + 1;
+    }
+  }
+  return false;
 }
 
 /**

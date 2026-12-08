@@ -1374,6 +1374,7 @@ function scanTerms(root, entries, listFile, listing) {
 var BATCH = 100;
 var MAX_BUFFER = 256 * 1024 * 1024;
 var MAX_BINARY_CHECKS = 500;
+var BINARY_BATCH = 50;
 var SEP = "\0";
 var FULL_SHA = /^[0-9a-f]{40,64}$/;
 var SHORT_SHA = /^[0-9a-f]{4,64}$/;
@@ -1427,14 +1428,34 @@ var RAW_LINE = /^:\d{6} \d{6} [0-9a-f]+\.* ([0-9a-f]+)\.* ([A-Z])\d*\t(.*)$/;
 function hidesText(root, blobs, maxBuffer) {
   if (blobs.length > MAX_BINARY_CHECKS)
     return true;
-  return blobs.some((id) => {
+  for (let at = 0; at < blobs.length; at += BINARY_BATCH) {
+    const ids = blobs.slice(at, at + BINARY_BATCH);
+    let out;
     try {
-      const text = git(root, ["cat-file", "blob", id], maxBuffer);
-      return text !== "" && !text.slice(0, 8e3).includes(SEP);
+      out = execFileSync3("git", ["-c", "core.fsmonitor=false", "cat-file", "--batch"], {
+        cwd: root,
+        input: `${ids.join("\n")}
+`,
+        maxBuffer,
+        timeout: GIT_HEAVY_TIMEOUT_MS,
+        stdio: ["pipe", "pipe", "ignore"]
+      });
     } catch {
       return true;
     }
-  });
+    let pos = 0;
+    for (let i = 0; i < ids.length; i++) {
+      const end = out.indexOf(10, pos);
+      const head = end < 0 ? null : /^[0-9a-f]+ blob (\d+)$/.exec(out.toString("latin1", pos, end));
+      if (!head)
+        return true;
+      const size = Number(head[1]);
+      if (size > 0 && !out.subarray(end + 1, end + 1 + Math.min(size, 8e3)).includes(0))
+        return true;
+      pos = end + 1 + size + 1;
+    }
+  }
+  return false;
 }
 function scanPatch(sha, patch, entries, out, binaries) {
   const blobs = /* @__PURE__ */ new Map();
