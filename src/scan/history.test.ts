@@ -205,4 +205,38 @@ describe("scanHistory", () => {
       repo.cleanup();
     }
   }, SLOW);
+
+  it("says history is incomplete when a text file is hidden from diffs", () => {
+    const repo = makeRepo();
+    try {
+      repo.commit("attributes", { ".gitattributes": "*.cfg -diff\n*.dat binary\n" });
+      repo.commit("add", { "app.cfg": `aws = ${FAKE_AWS}\n` });
+      expect(scanHistory(repo.root, []).map((f) => [f.severity, f.label])).toEqual([["info", "history incomplete"]]);
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("checks more binaries than one git call takes, and still sees the one hidden text file", () => {
+    const repo = makeRepo();
+    try {
+      const files = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`img${i}.bin`, `PNG\u0000${i}\n`]));
+      repo.commit("images", files);
+      expect(scanHistory(repo.root, [])).toEqual([]);
+      repo.commit("hidden", { ".gitattributes": "*.cfg -diff\n", "zz.cfg": "plain text\n" });
+      expect(scanHistory(repo.root, []).map((f) => f.label)).toEqual(["history incomplete"]);
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("stays complete for a file that really is binary", () => {
+    const repo = makeRepo();
+    try {
+      repo.commit("add", { "image.bin": "PNG\u0000\u0001data\n" });
+      expect(scanHistory(repo.root, [])).toEqual([]);
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
 });

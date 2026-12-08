@@ -11,6 +11,8 @@ export interface RepoFile {
 
 const SKIP_DIRS = new Set([".git", "node_modules", "dist"]);
 const MAX_BYTES = 1024 * 1024;
+// Saved plots push ordinary notebooks past 1 MiB, and their printed output is where a key ends up.
+const MAX_NOTEBOOK_BYTES = 10 * 1024 * 1024;
 const SNIFF_BYTES = 8192;
 const ENV_FILE = /^\.env/i;
 const ENV_TEMPLATES = new Set([".env.example", ".env.sample", ".env.template"]);
@@ -63,7 +65,7 @@ export function listRepoFiles(root: string, neverOpen?: (path: string) => boolea
       const st = lstatSync(full);
       if (st.isSymbolicLink()) return { path, skipped: "symlink" };
       if (!st.isFile()) return undefined;
-      if (st.size > MAX_BYTES) return { path, skipped: "large" };
+      if (st.size > (path.toLowerCase().endsWith(".ipynb") ? MAX_NOTEBOOK_BYTES : MAX_BYTES)) return { path, skipped: "large" };
       if (neverOpen?.(path)) return { path };
       return hasNul(full) ? { path, skipped: "binary" } : { path };
     } catch (err) {

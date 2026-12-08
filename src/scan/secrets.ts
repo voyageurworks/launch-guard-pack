@@ -293,6 +293,45 @@ export class StatementTracker {
 }
 
 /**
+ * The JSON string literals on a line, found in one pass. A regular expression retries at every quote after a string
+ * that never closes, which takes quadratic time on a crafted line; this stops at the first one that does not close.
+ */
+function* jsonStrings(line: string): Generator<string> {
+  let open = line.indexOf('"');
+  while (open >= 0) {
+    let end = open + 1;
+    while (end < line.length && line[end] !== '"') end += line[end] === "\\" ? 2 : 1;
+    if (end >= line.length) return;
+    yield line.slice(open, end + 1);
+    open = line.indexOf('"', end + 1);
+  }
+}
+
+/**
+ * A Jupyter notebook keeps cell source and saved output as JSON strings, so a printed key sits behind escapes
+ * (a line break written as backslash-n runs into the key, a quote is written as backslash-quote). Decodes each
+ * string on the line that holds an escape and judges its lines. Returns a fixed label or null, never any text.
+ */
+export function classifyNotebookLine(path: string, line: string): Label | null {
+  if (!path.toLowerCase().endsWith(".ipynb") || !line.includes("\\")) return null;
+  for (const literal of jsonStrings(line)) {
+    if (!literal.includes("\\")) continue;
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(literal);
+    } catch {
+      continue;
+    }
+    // A tab stays: it often separates a key word from its value.
+    for (const part of String(decoded).split(/[\r\n]+/)) {
+      const label = classifyLine(part);
+      if (label) return label;
+    }
+  }
+  return null;
+}
+
+/**
  * Scans file contents for known key formats and high-entropy values next to secret-like words. Tracked `.env*`
  * files are flagged by name and never opened. A finding holds the path, line and a fixed label, never any part
  * of the secret.
@@ -324,7 +363,8 @@ export function scanSecrets(root: string, entries: DenyEntry[] = [], listing?: R
     const tracker = new StatementTracker();
     lines.forEach((line, i) => {
       const previous = i > 0 ? lines[i - 1] : "";
-      const label = tracker.classify(line); // every line goes in, allowed or not, so a statement is followed across it
+      // every line goes in, allowed or not, so a statement is followed across it
+      const label = tracker.classify(line) ?? classifyNotebookLine(f.path, line);
       if (isAllowed(line, previous) || !label) return;
       findings.push({
         category: "secret",

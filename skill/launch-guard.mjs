@@ -94,6 +94,7 @@ import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync } fro
 import { basename, join as join2 } from "node:path";
 var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist"]);
 var MAX_BYTES = 1024 * 1024;
+var MAX_NOTEBOOK_BYTES = 10 * 1024 * 1024;
 var SNIFF_BYTES = 8192;
 var ENV_FILE = /^\.env/i;
 var ENV_TEMPLATES = /* @__PURE__ */ new Set([".env.example", ".env.sample", ".env.template"]);
@@ -136,7 +137,7 @@ function listRepoFiles(root, neverOpen, options = {}) {
         return { path, skipped: "symlink" };
       if (!st.isFile())
         return void 0;
-      if (st.size > MAX_BYTES)
+      if (st.size > (path.toLowerCase().endsWith(".ipynb") ? MAX_NOTEBOOK_BYTES : MAX_BYTES))
         return { path, skipped: "large" };
       if (neverOpen?.(path))
         return { path };
@@ -1213,6 +1214,38 @@ var StatementTracker = class {
     }
   }
 };
+function* jsonStrings(line) {
+  let open = line.indexOf('"');
+  while (open >= 0) {
+    let end = open + 1;
+    while (end < line.length && line[end] !== '"')
+      end += line[end] === "\\" ? 2 : 1;
+    if (end >= line.length)
+      return;
+    yield line.slice(open, end + 1);
+    open = line.indexOf('"', end + 1);
+  }
+}
+function classifyNotebookLine(path, line) {
+  if (!path.toLowerCase().endsWith(".ipynb") || !line.includes("\\"))
+    return null;
+  for (const literal of jsonStrings(line)) {
+    if (!literal.includes("\\"))
+      continue;
+    let decoded;
+    try {
+      decoded = JSON.parse(literal);
+    } catch {
+      continue;
+    }
+    for (const part of String(decoded).split(/[\r\n]+/)) {
+      const label = classifyLine(part);
+      if (label)
+        return label;
+    }
+  }
+  return null;
+}
 function scanSecrets(root, entries = [], listing) {
   const findings = [];
   for (const f of listing ?? listRepoFiles(root, isEnvFile)) {
@@ -1240,7 +1273,7 @@ function scanSecrets(root, entries = [], listing) {
     const tracker = new StatementTracker();
     lines2.forEach((line, i) => {
       const previous = i > 0 ? lines2[i - 1] : "";
-      const label = tracker.classify(line);
+      const label = tracker.classify(line) ?? classifyNotebookLine(f.path, line);
       if (isAllowed(line, previous) || !label)
         return;
       findings.push({
@@ -1340,6 +1373,8 @@ function scanTerms(root, entries, listFile, listing) {
 // dist/scan/history.js
 var BATCH = 100;
 var MAX_BUFFER = 256 * 1024 * 1024;
+var MAX_BINARY_CHECKS = 500;
+var BINARY_BATCH = 50;
 var SEP = "\0";
 var FULL_SHA = /^[0-9a-f]{40,64}$/;
 var SHORT_SHA = /^[0-9a-f]{4,64}$/;
@@ -1389,8 +1424,41 @@ function scanText(text, where, entries, out) {
   for (const e of matchingEntries(text, entries))
     out.push(hit(where, "term in history", e.entry, null));
 }
-var RAW_LINE = /^:\d{6} \d{6} [0-9a-f]+\.* [0-9a-f]+\.* ([A-Z])\d*\t(.*)$/;
-function scanPatch(sha, patch, entries, out) {
+var RAW_LINE = /^:\d{6} \d{6} [0-9a-f]+\.* ([0-9a-f]+)\.* ([A-Z])\d*\t(.*)$/;
+function hidesText(root, blobs, maxBuffer) {
+  if (blobs.length > MAX_BINARY_CHECKS)
+    return true;
+  for (let at = 0; at < blobs.length; at += BINARY_BATCH) {
+    const ids = blobs.slice(at, at + BINARY_BATCH);
+    let out;
+    try {
+      out = execFileSync3("git", ["-c", "core.fsmonitor=false", "cat-file", "--batch"], {
+        cwd: root,
+        input: `${ids.join("\n")}
+`,
+        maxBuffer,
+        timeout: GIT_HEAVY_TIMEOUT_MS,
+        stdio: ["pipe", "pipe", "ignore"]
+      });
+    } catch {
+      return true;
+    }
+    let pos = 0;
+    for (let i = 0; i < ids.length; i++) {
+      const end = out.indexOf(10, pos);
+      const head = end < 0 ? null : /^[0-9a-f]+ blob (\d+)$/.exec(out.toString("latin1", pos, end));
+      if (!head)
+        return true;
+      const size = Number(head[1]);
+      if (size > 0 && !out.subarray(end + 1, end + 1 + Math.min(size, 8e3)).includes(0))
+        return true;
+      pos = end + 1 + size + 1;
+    }
+  }
+  return false;
+}
+function scanPatch(sha, patch, entries, out, binaries) {
+  const blobs = /* @__PURE__ */ new Map();
   let path = null;
   let oldLeft = 0;
   let newLeft = 0;
@@ -1404,7 +1472,7 @@ function scanPatch(sha, patch, entries, out) {
       if (kind === "+") {
         newLeft--;
         const n = lineNo++;
-        const label = tracker.classify(text);
+        const label = tracker.classify(text) ?? (path === null ? null : classifyNotebookLine(path, text));
         if (path !== null && !isAllowed(text, previous)) {
           if (label !== null) {
             out.push(hit(`${sha}:${displayPath(path, entries)}`, "secret in history", null, n, path));
@@ -1427,16 +1495,22 @@ function scanPatch(sha, patch, entries, out) {
     }
     const rawLine = RAW_LINE.exec(raw);
     if (rawLine) {
-      if (rawLine[1] !== "D") {
-        let p = rawLine[2].split("	").pop() ?? "";
+      if (rawLine[2] !== "D") {
+        let p = rawLine[3].split("	").pop() ?? "";
         if (p.startsWith('"') && p.endsWith('"'))
           p = p.slice(1, -1);
+        blobs.set(p, rawLine[1]);
         for (const e of matchingEntries(cleanText(p), entries)) {
           out.push(hit(`${sha}:${displayPath(p, entries)}`, "path matches list", e.entry, null));
         }
       }
     } else if (raw.startsWith("diff --git ")) {
       path = null;
+    } else if (raw.startsWith("Binary files ")) {
+      const shown = /^Binary files .* and ("?)b\/(.*)\1 differ$/.exec(raw);
+      const blob = shown && blobs.get(shown[2]);
+      if (blob)
+        binaries.add(blob);
     } else if (raw.startsWith("+++ ")) {
       path = newPath(raw.slice(4));
     } else {
@@ -1539,6 +1613,7 @@ function scanHistory(root, entries, options = {}) {
     incomplete = true;
   }
   let timedOut = false;
+  const binaries = /* @__PURE__ */ new Set();
   const scanBatch = (list) => {
     let text;
     try {
@@ -1566,7 +1641,7 @@ function scanHistory(root, entries, options = {}) {
       for (const entry of [...authorEntries].sort((a, b) => a - b))
         out.push(hit(`${sha}:author`, "term in history", entry, null));
       scanText(rest.join(SEP), `${sha}:message`, entries, out);
-      scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out);
+      scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out, binaries);
     }
     return bad + Math.max(0, list.length - seen);
   };
@@ -1592,6 +1667,8 @@ function scanHistory(root, entries, options = {}) {
     if (timedOut)
       break;
   }
+  if (!incomplete)
+    incomplete = hidesText(root, [...binaries], maxBuffer);
   const seenKeys = /* @__PURE__ */ new Set();
   const unique = out.filter((f) => {
     const key = `${f.file}|${f.line}|${f.label}|${f.entry}`;
