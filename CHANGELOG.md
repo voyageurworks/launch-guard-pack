@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.6 - 2026-12-08
+
+Closes two ways a secret could pass the scan without a word. The command, flags and exit codes are unchanged.
 
 - **Secrets saved in Jupyter notebooks are now found** (issue 28). In a `.ipynb` file, a key printed into cell output or typed in cell source could hide behind JSON escapes (a line break or quote written with a backslash) and pass the scan. The repository and history scans now decode those strings and report the file and line, never the value. Notebooks up to 10 MiB are read (saved plots often pass the 1 MiB limit, which still applies to other files). Not found: a value on the line after its key word inside one saved string.
 - **A history that was only partly read now says so.** A text file that `.gitattributes` marks `-diff` or `binary` shows in git as "Binary files differ", so none of its old lines were read and nothing said it. The report now includes "history incomplete" (information only; the exit code does not change). It also does so when history holds more than 500 binary file versions, too many to check.
