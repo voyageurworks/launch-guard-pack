@@ -1,0 +1,18 @@
+name: probe-unacquired
+on:
+  push:
+    branches: [cursor/conclusion-probe-c926]
+permissions:
+  contents: read
+jobs:
+  ok:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo ok
+  never:
+    runs-on: [self-hosted, zq-no-such-runner]
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - run: echo never
