@@ -3,6 +3,8 @@
 // Rule: "macOS passed" means the tool works on a real Mac. So a macOS job that ran and FAILED blocks the merge, on any
 // architecture. When GitHub assigns no Mac at all, nothing is known: the gate passes (a runner shortage must never force
 // an administrator override) but says loudly that macOS was NOT verified on this commit. It never passes silently.
+// A job that started on a runner and then timed out or was cancelled is a real failure: the machine ran, and the checks
+// did not finish.
 import { appendFileSync, readFileSync } from "node:fs";
 
 const SELF = "macOS result";
@@ -23,22 +25,32 @@ export function parseJobs(text) {
 
 const list = (jobs) => (jobs.length === 0 ? "none" : jobs.map((j) => `\`${j.name}\``).join(", "));
 
-/** @returns {{code: 0 | 1, level: "error" | "warning" | "notice" | "none", title: string, summary: string}} */
+/** True when GitHub never gave this job a machine: cancelled or unfinished, runner_id 0, and no steps. */
+export function neverGotRunner(job) {
+  if (job.conclusion === "success" || job.conclusion === "failure" || job.conclusion === "skipped") return false;
+  const steps = Array.isArray(job.steps) ? job.steps.length : 0;
+  const runner = Number(job.runner_id ?? 0);
+  // Older fixtures only have a conclusion. A cancelled job with no runner details is still treated as not run.
+  if (job.runner_id == null && job.steps == null) return job.conclusion !== "success" && job.conclusion !== "failure" && job.conclusion !== "skipped";
+  return runner === 0 && steps === 0;
+}
+
+/** @returns {{code: 0 | 1, level: "error" | "warning" | "notice" | "none", title: string, summary: string, notRun: string[]}} */
 export function decide(allJobs, selfName = SELF) {
   const jobs = allJobs.filter((j) => j.name !== selfName);
   const passed = jobs.filter((j) => j.conclusion === "success");
-  const failed = jobs.filter((j) => j.conclusion === "failure");
+  const failed = jobs.filter((j) => j.conclusion === "failure" || (!neverGotRunner(j) && j.conclusion !== "success" && j.conclusion !== "skipped" && j.conclusion !== "failure"));
   // A job the workflow skipped on purpose (a conditional job such as "only on a tag") is not a gap; cancelled or unfinished
-  // jobs are (no runner was assigned).
+  // jobs that never got a runner are.
   const skipped = jobs.filter((j) => j.conclusion === "skipped");
-  const notRun = jobs.filter((j) => j.conclusion !== "success" && j.conclusion !== "failure" && j.conclusion !== "skipped");
+  const notRun = jobs.filter((j) => neverGotRunner(j));
 
   const lines = [
     "### macOS result",
     "",
     `- Passed on macOS: ${list(passed)}`,
     `- **Failed** on macOS: ${list(failed)}`,
-    `- Not run (no runner was assigned, or the job was cancelled): ${list(notRun)}`,
+    `- Not run (no runner was assigned, or the job was cancelled before it started): ${list(notRun)}`,
     ...(skipped.length > 0 ? [`- Skipped on purpose (a conditional job): ${list(skipped)}`] : []),
     "",
   ];
@@ -49,6 +61,7 @@ export function decide(allJobs, selfName = SELF) {
       level: "error",
       title: "macOS tests failed",
       summary: [...lines, "A macOS job ran and failed, so this change may not work on a Mac. Fix it or look at the failing job."].join("\n"),
+      notRun: notRun.map((j) => j.name),
     };
   }
   if (passed.length === 0) {
@@ -61,23 +74,26 @@ export function decide(allJobs, selfName = SELF) {
         "**This change is not verified on macOS.** GitHub assigned no macOS runner (or there are no macOS jobs), so nothing was tested on a Mac.",
         "This check passes so that a runner shortage does not block merging, but the gap is real: say so in the release notes and re-run the macOS workflow by hand later.",
       ].join("\n"),
+      notRun: notRun.map((j) => j.name),
     };
   }
   if (notRun.length > 0) {
     return {
       code: 0,
-      level: "notice",
+      level: "warning",
       title: "macOS passed, but some jobs were not run",
       summary: [...lines, "macOS passed where it ran. The jobs listed as not run have no result for this commit."].join("\n"),
+      notRun: notRun.map((j) => j.name),
     };
   }
-  return { code: 0, level: "none", title: "macOS passed", summary: [...lines, "Every macOS job that ran passed."].join("\n") };
+  return { code: 0, level: "none", title: "macOS passed", summary: [...lines, "Every macOS job that ran passed."].join("\n"), notRun: [] };
 }
 
 /** Prints GitHub annotations and the job summary, and returns the exit code. */
 export function report(result, summaryFile = process.env.GITHUB_STEP_SUMMARY) {
+  const gap = result.notRun?.length ? ` Jobs that never got a runner: ${result.notRun.join(", ")}.` : "";
   if (result.level === "error") console.log(`::error title=${result.title}::${result.title}. See the job summary.`);
-  else if (result.level === "warning") console.log(`::warning title=${result.title}::${result.title}. See the job summary.`);
+  else if (result.level === "warning") console.log(`::warning title=${result.title}::${result.title}.${gap} See the job summary.`);
   else if (result.level === "notice") console.log(`::notice title=${result.title}::${result.title}.`);
   console.log(result.summary);
   if (summaryFile) appendFileSync(summaryFile, `${result.summary}\n`);
