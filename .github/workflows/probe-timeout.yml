@@ -1,7 +1,7 @@
 name: probe-timeout
 on:
   push:
-    branches: [cursor/macos-runner-gap-c926]
+    branches: [cursor/conclusion-probe-c926]
 permissions:
   contents: read
 jobs:
