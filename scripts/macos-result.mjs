@@ -7,6 +7,11 @@ const WORKFLOW = "macos-jobs.yml";
 const PAUSE_MS = 15_000;
 const MAX_WAIT_MS = 40 * 60_000;
 
+/** A pull_request run is stored under the head commit. github.sha is the merge commit, which matches no jobs run. */
+export function lookupSha({ event, sha, pullHeadSha }) {
+  return event === "pull_request" && pullHeadSha ? pullHeadSha : sha;
+}
+
 export function pickJobsRun(runs, { sha, event }) {
   return (
     runs
@@ -29,7 +34,7 @@ async function api(path, token) {
 
 async function main() {
   const repo = process.env.GITHUB_REPOSITORY;
-  const sha = process.env.HEAD_SHA;
+  const sha = lookupSha({ event: process.env.EVENT_NAME, sha: process.env.HEAD_SHA, pullHeadSha: process.env.PULL_HEAD_SHA });
   const event = process.env.EVENT_NAME;
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
   if (!repo || !sha || !event || !token) throw new Error("GITHUB_REPOSITORY, HEAD_SHA, EVENT_NAME and GH_TOKEN are required");
@@ -46,9 +51,9 @@ async function main() {
   }
 
   if (!run || run.status !== "completed") {
-    const result = decide([]);
-    result.summary += "\n\nThe macOS jobs workflow did not finish in time, so this commit is not verified on macOS.";
-    process.exit(report(result));
+    // Passing here would hide a real macOS failure, because the jobs were never read.
+    console.error("The macOS jobs workflow did not finish, so this check cannot decide.");
+    process.exit(1);
   }
 
   const jobs = [];
