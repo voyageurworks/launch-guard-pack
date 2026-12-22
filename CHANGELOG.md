@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **`launch-guard --version`** (or `-v`) prints the version. It used to answer "unrecognised or incomplete arguments".
+- macOS: a job GitHub never assigned a runner to no longer turns the `macOS` workflow red. The Mac jobs run in `macOS jobs`; `macOS result` still fails on a real macOS failure, and names every job that never got a runner in the job summary and a warning.
 
 ## 0.2.6 - 2026-12-08
 
