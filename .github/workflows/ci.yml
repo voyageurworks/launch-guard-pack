@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS runs in macos.yml (weekly and on demand): GitHub often never assigns a macOS runner, and a job that never
+        # macOS runs in macos-jobs.yml (weekly and on demand): GitHub often never assigns a macOS runner, and a job that never
         # starts would mark every push as failed even though everything that does run passed.
         os: [ubuntu-latest, windows-latest]
         node: [22, 24]
