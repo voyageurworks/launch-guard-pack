@@ -200,6 +200,7 @@ var EXPLAIN = {
   "list inside repo": "Your private list is inside the folder being scanned\nWhat to do: Move it out of the repo",
   "secret in history": "A secret appears in an old version of a file\nWhat to do: See the note on history below",
   "term in history": "A list entry appears in an old commit, message, author or ref name\nWhat to do: See the note on history below",
+  "author email in commits": "Commits on a branch or tag carry an author or committer email that is not a no-reply address (GitHub's, or any `noreply@`) or a reserved example address. Anyone can read it once the repository is public. Only the counts are shown\nWhat to do: `git log --all --format=%ae%n%ce` lists them on your own screen. If one should not be public, turn on \"Keep my email addresses private\" in GitHub's email settings, set `git config user.email` to your no-reply address, and publish from a fresh repository",
   "history incomplete": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
   "no commits": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
   "recommend a fresh repository": "A rewrite leftover (`refs/original`) or a hidden pull-request ref on a remote would stay reachable\nWhat to do: Publish from a brand-new repository with no old history",
@@ -1525,6 +1526,37 @@ function scanPatch(sha, patch, entries, out, binaries) {
     }
   }
 }
+function neutralEmail(email) {
+  const address = email.trim().toLowerCase();
+  const at = address.lastIndexOf("@");
+  if (at < 1)
+    return true;
+  const domain = address.slice(at + 1);
+  if (domain === "users.noreply.github.com" || /^(noreply|no-reply|donotreply)$/.test(address.slice(0, at)))
+    return true;
+  return /(^|\.)(example\.(com|net|org)|example|invalid|test|localhost)$/.test(domain);
+}
+function authorEmails(root, maxBuffer = MAX_BUFFER) {
+  let text;
+  try {
+    text = git(root, ["log", "--branches", "--tags", "--remotes", "--format=%ae%x00%ce"], maxBuffer);
+  } catch {
+    return note2("info", "history incomplete");
+  }
+  const addresses = /* @__PURE__ */ new Set();
+  let commits = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const real2 = line.split(SEP).filter((email) => !neutralEmail(email));
+    if (real2.length > 0)
+      commits++;
+    for (const email of real2)
+      addresses.add(email.trim().toLowerCase());
+  }
+  if (commits === 0)
+    return null;
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  return { ...note2("info", "author email in commits"), file: `${count(addresses.size, "address", "addresses")} in ${count(commits, "commit", "commits")}` };
+}
 function scanHistory(root, entries, options = {}) {
   const maxBuffer = options.maxBuffer ?? MAX_BUFFER;
   const batchSize = Math.max(1, options.batch ?? BATCH);
@@ -1677,6 +1709,11 @@ function scanHistory(root, entries, options = {}) {
     seenKeys.add(key);
     return true;
   });
+  const emails = authorEmails(root, maxBuffer);
+  if (emails?.label === "history incomplete")
+    incomplete = true;
+  else if (emails)
+    unique.push(emails);
   if (incomplete)
     unique.unshift(note2("info", "history incomplete"));
   return unique;

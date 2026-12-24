@@ -188,6 +188,40 @@ function scanPatch(sha: string, patch: string[], entries: DenyEntry[], out: Find
   }
 }
 
+/** An address that identifies nobody: a no-reply address, a reserved example domain (RFC 2606), or no address at all. */
+function neutralEmail(email: string): boolean {
+  const address = email.trim().toLowerCase();
+  const at = address.lastIndexOf("@");
+  if (at < 1) return true;
+  const domain = address.slice(at + 1);
+  if (domain === "users.noreply.github.com" || /^(noreply|no-reply|donotreply)$/.test(address.slice(0, at))) return true;
+  return /(^|\.)(example\.(com|net|org)|example|invalid|test|localhost)$/.test(domain);
+}
+
+/**
+ * How many real email addresses the published commits carry. Needs no private list, so it also works in CI. Only commits on a branch,
+ * tag or remote branch count (the reflog is local). The finding holds two numbers, never an address or a name. When git fails or times
+ * out the answer is "history incomplete", never silence.
+ */
+export function authorEmails(root: string, maxBuffer = MAX_BUFFER): Finding | null {
+  let text: string;
+  try {
+    text = git(root, ["log", "--branches", "--tags", "--remotes", "--format=%ae%x00%ce"], maxBuffer);
+  } catch {
+    return note("info", "history incomplete");
+  }
+  const addresses = new Set<string>();
+  let commits = 0;
+  for (const line of text.split(/\r?\n/)) {
+    const real = line.split(SEP).filter((email) => !neutralEmail(email));
+    if (real.length > 0) commits++;
+    for (const email of real) addresses.add(email.trim().toLowerCase());
+  }
+  if (commits === 0) return null;
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  return { ...note("info", "author email in commits"), file: `${count(addresses.size, "address", "addresses")} in ${count(commits, "commit", "commits")}` };
+}
+
 /**
  * Scans every commit reachable from any ref or the reflog: touched paths, added lines of each patch, commit
  * messages, author and committer names and emails, ref names and reflog subjects. A finding holds the short commit
@@ -335,6 +369,9 @@ export function scanHistory(root: string, entries: DenyEntry[], options: History
     seenKeys.add(key);
     return true;
   });
+  const emails = authorEmails(root, maxBuffer);
+  if (emails?.label === "history incomplete") incomplete = true;
+  else if (emails) unique.push(emails);
   if (incomplete) unique.unshift(note("info", "history incomplete"));
   return unique;
 }

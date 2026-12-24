@@ -15,6 +15,7 @@ export const EXPLAIN: Record<Label, string> = {
   "list inside repo": "Your private list is inside the folder being scanned\nWhat to do: Move it out of the repo",
   "secret in history": "A secret appears in an old version of a file\nWhat to do: See the note on history below",
   "term in history": "A list entry appears in an old commit, message, author or ref name\nWhat to do: See the note on history below",
+  "author email in commits": "Commits on a branch or tag carry an author or committer email that is not a no-reply address (GitHub's, or any `noreply@`) or a reserved example address. Anyone can read it once the repository is public. Only the counts are shown\nWhat to do: `git log --all --format=%ae%n%ce` lists them on your own screen. If one should not be public, turn on \"Keep my email addresses private\" in GitHub's email settings, set `git config user.email` to your no-reply address, and publish from a fresh repository",
   "history incomplete": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
   "no commits": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
   "recommend a fresh repository": "A rewrite leftover (`refs/original`) or a hidden pull-request ref on a remote would stay reachable\nWhat to do: Publish from a brand-new repository with no old history",

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **New line in the report: `author email in commits`** (info, so it never fails a run). It says how many email addresses, in how many commits, are not no-reply or example addresses, for example `2 addresses in 9 commits`. It needs no private list, so it also works in CI, and it never prints an address.
 - **`launch-guard --version`** (or `-v`) prints the version. It used to answer "unrecognised or incomplete arguments".
 - macOS: a job GitHub never assigned a runner to no longer turns the `macOS` workflow red. The Mac jobs run in `macOS jobs`; `macOS result` still fails on a real macOS failure, and names every job that never got a runner in the job summary and a warning.
 
