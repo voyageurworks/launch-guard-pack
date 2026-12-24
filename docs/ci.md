@@ -59,7 +59,7 @@ The repository root holds a composite Action, so the scan step (`npx -y @voyageu
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - uses: voyageurworks/launch-guard-pack@v0.2.6
+      - uses: voyageurworks/launch-guard-pack@v0.2.7
         with:
           fail-on: block
 ```

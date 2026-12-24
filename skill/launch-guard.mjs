@@ -2036,7 +2036,7 @@ var USAGE2 = [
   "Exit codes: 0 no blocking findings, 1 at least one blocking finding, 2 usage or setup problem.",
   ""
 ].join("\n");
-var VERSION = "0.2.6";
+var VERSION = "0.2.7";
 var HINT = "Usage: launch-guard setup | launch-guard [path] [--list <file>] [--offline] [--json] [--pack] [--fail-on <block|warn>] [--init-list [file]] [--print-hook] [--explain <label>] [--help]\n";
 var FAIL_LABEL = `launch-guard: unknown label. Known labels:
 ${Object.keys(EXPLAIN).map((l) => `  ${l}`).join("\n")}

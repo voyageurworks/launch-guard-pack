@@ -88,7 +88,7 @@ const USAGE = [
 ].join("\n");
 
 /** Written here because the one-file skill bundle has no package.json beside it; a test keeps the two equal. */
-const VERSION = "0.2.6";
+const VERSION = "0.2.7";
 
 const HINT = "Usage: launch-guard setup | launch-guard [path] [--list <file>] [--offline] [--json] [--pack] [--fail-on <block|warn>] [--init-list [file]] [--print-hook] [--explain <label>] [--help]\n";
 const FAIL_LABEL = `launch-guard: unknown label. Known labels:\n${Object.keys(EXPLAIN).map((l) => `  ${l}`).join("\n")}\n`;
