@@ -15,6 +15,7 @@ export type Label =
   | "term in history"
   | "history incomplete"
   | "no commits"
+  | "author email in commits"
   | "recommend a fresh repository"
   | "extra ref"
   | "unreachable object"

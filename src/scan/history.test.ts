@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadDenyList } from "../denylist.js";
 import { makeDir, makeRepo, shallowClone } from "../testRepos.js";
-import { scanHistory } from "./history.js";
+import { authorEmails, scanHistory } from "./history.js";
 
 const SLOW = 120_000;
 // Fake keys are built by concatenation so this file holds nothing key-shaped.
@@ -235,6 +235,63 @@ describe("scanHistory", () => {
     try {
       repo.commit("add", { "image.bin": "PNG\u0000\u0001data\n" });
       expect(scanHistory(repo.root, [])).toEqual([]);
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+});
+
+describe("authorEmails", () => {
+  // Built by concatenation so this file holds no address.
+  const real = (name: string) => ({ name: "Test Person", email: `${name}@` + "mail.zq-sentinel.dev" });
+
+  it("counts real addresses and the commits that carry them, and never shows one", () => {
+    const repo = makeRepo();
+    try {
+      repo.commit("neutral", { "a.txt": "a" });
+      expect(authorEmails(repo.root)).toBeNull();
+      repo.commit("one", { "a.txt": "b" }, real("person"));
+      expect(authorEmails(repo.root)).toEqual({ category: "history", severity: "info", file: "1 address in 1 commit", line: null, label: "author email in commits", entry: null });
+      repo.commit("two", { "a.txt": "c" }, real("PERSON"));
+      repo.commit("three", { "a.txt": "d" }, real("other"));
+      const found = scanHistory(repo.root, []).filter((f) => f.label === "author email in commits");
+      expect(found.map((f) => f.file)).toEqual(["2 addresses in 3 commits"]);
+      expect(JSON.stringify(found)).not.toMatch(/sentinel|person|other/i);
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("says nothing about no-reply addresses, reserved example domains or a missing address", () => {
+    const repo = makeRepo();
+    try {
+      const at = "@";
+      for (const email of [`123+name${at}users.noreply.github.com`, `noreply${at}github.com`, `noreply${at}anthropic.com`, `a${at}example.com`, `a${at}host.test`, "demo"]) {
+        repo.commit(email.split(at)[0], { "a.txt": email }, { name: "Test Person", email });
+      }
+      expect(authorEmails(repo.root)).toBeNull();
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("says the history is incomplete when git's answer cannot be read, instead of staying silent", () => {
+    const repo = makeRepo();
+    try {
+      repo.commit("one", { "a.txt": "b" }, real("person"));
+      expect(authorEmails(repo.root, 10)?.label).toBe("history incomplete");
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("does not count a commit that only the local reflog still holds", () => {
+    const repo = makeRepo();
+    try {
+      repo.commit("base", { "a.txt": "a" });
+      repo.commit("oops", { "a.txt": "b" }, real("person"));
+      repo.git("reset", "-q", "--hard", "HEAD~1");
+      expect(authorEmails(repo.root)).toBeNull();
     } finally {
       repo.cleanup();
     }
