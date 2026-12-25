@@ -106,6 +106,6 @@ The step fails (exit 1) only on a blocking finding, and exits 2 with one fixed m
 node skill/launch-guard.mjs --print-hook
 ```
 
-prints a short script. Save it as `.git/hooks/pre-push`, make it executable (`chmod +x`), and put the real path of `launch-guard.mjs` where it says `/path/to/launch-guard.mjs`. A blocking finding, or a setup problem (exit code 2), then stops the push. On the machine that holds your private list, the hook uses it, so the personal and restricted checks run too.
+prints a short script. Save it as `.git/hooks/pre-push`, make it executable (`chmod +x`), and put the real path of `launch-guard.mjs` where it says `/path/to/launch-guard.mjs`. If you use launch-guard through `npx`, there is no such file: use the `npx` line from the script's comments instead. A blocking finding, or a setup problem (exit code 2), then stops the push. On the machine that holds your private list, the hook uses it, so the personal and restricted checks run too.
 
 launch-guard does not install the hook itself: it never writes inside a repository. The hook scans the whole working tree and history on each push, so on a very large repository you may prefer to run it by hand before going public.

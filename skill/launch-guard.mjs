@@ -192,14 +192,14 @@ function listRepoFiles(root, neverOpen, options = {}) {
 // dist/explain.js
 var EXPLAIN = {
   "secret format": "A string shaped like a known key or token\nWhat to do: Remove it from the file, then treat the key as exposed and replace it at its provider",
-  "secret near keyword": "A long random-looking value next to a word like key, token or password\nWhat to do: Check the line yourself; remove it, or mark it allowed if it is harmless (see below)",
+  "secret near keyword": "A long random-looking value next to a word like key, token or password\nWhat to do: Check the line yourself; remove it, or if it is harmless put `launch-guard-allow: <reason>` in a comment on that line or the line above",
   "personal detail": "A `personal` entry from your list matches in a file\nWhat to do: Edit the line yourself",
   "restricted term": "A `restricted` entry from your list matches in a file\nWhat to do: Edit the line yourself",
   "path matches list": "A file or folder name matches your list (shown as `[redacted]`)\nWhat to do: Rename it",
   "tracked env file": "A `.env` file is tracked by git (its contents are never read)\nWhat to do: Stop tracking it and keep it out of the repo; replace any secrets in it",
   "list inside repo": "Your private list is inside the folder being scanned\nWhat to do: Move it out of the repo",
-  "secret in history": "A secret appears in an old version of a file\nWhat to do: See the note on history below",
-  "term in history": "A list entry appears in an old commit, message, author or ref name\nWhat to do: See the note on history below",
+  "secret in history": "A secret appears in an old version of a file\nWhat to do: Replace the key at its provider first: deleting the line is not enough, because old commits keep it. If the repository was never public, publish from a fresh repository with no old history. If it already is, treat the key as read by others, whatever you do to the history",
+  "term in history": "A list entry appears in an old commit, message, author or ref name\nWhat to do: Deleting the line is not enough, because old commits, messages and names keep it. If the repository was never public, publish from a fresh repository with no old history. If it already is, a rewrite removes it from the branches and tags you push again, not from copies others made",
   "author email in commits": 'Commits on a branch or tag carry an email, as author or committer or in a `Co-authored-by` or `Signed-off-by` line, that is not a no-reply address (GitHub\'s, or any `noreply@`) or a reserved example address. Anyone can read it once the repository is public. Only the counts are shown\nWhat to do: `git log --all --format="%ae%n%ce%n%B"` lists them on your own screen. If one should not be public, turn on "Keep my email addresses private" in GitHub\'s email settings, set `git config user.email` to your no-reply address, and publish from a fresh repository',
   "history incomplete": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
   "no commits": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
@@ -222,9 +222,9 @@ var EXPLAIN = {
   "nested repository not scanned": "An untracked folder inside the repository is itself a git repository. Its files and history are not part of this scan, and a plain `git add` would not publish them\nWhat to do: Scan it on its own, or keep it out of the folder you publish",
   "agent folder in package": "`--pack`: the tarball would contain an assistant folder, a `settings.local.json`, a session file or an instruction file\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`, then pack again",
   "agent file in package": "`--pack`: the tarball would contain an assistant folder, a `settings.local.json`, a session file or an instruction file\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`, then pack again",
-  "env file in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Exclude it as above; treat anything secret in it as exposed",
-  ".npmrc in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Exclude it as above; treat anything secret in it as exposed",
-  "git data in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Exclude it as above; treat anything secret in it as exposed",
+  "env file in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`; treat anything secret in it as exposed",
+  ".npmrc in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`; treat anything secret in it as exposed",
+  "git data in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`; treat anything secret in it as exposed",
   "private key file in package": "`--pack`: a key bundle or a `.pem`/`.key` file would ship\nWhat to do: Remove a private key and replace it; check that a certificate is meant to be public",
   "key or certificate file in package": "`--pack`: a key bundle or a `.pem`/`.key` file would ship\nWhat to do: Remove a private key and replace it; check that a certificate is meant to be public",
   "source map with sources": "`--pack`: a `.map` file would ship with your source text inside, or is not valid JSON\nWhat to do: Turn off `sourcesContent` or do not publish maps",
@@ -2097,6 +2097,7 @@ var HOOK = [
   "# launch-guard pre-push hook. Save this as .git/hooks/pre-push and make it executable (chmod +x).",
   "# Replace the path with the place you keep launch-guard.mjs. Git runs hooks from the top of the repository.",
   "# Any non-zero result stops the push: 1 means a blocking finding, 2 means the tool could not run.",
+  "# No such file, because you run it with npx? Use this line instead of the last one: npx -y @voyageurworks/launch-guard-pack . --offline || exit 1",
   'node "/path/to/launch-guard.mjs" . --offline || exit 1',
   ""
 ].join("\n");

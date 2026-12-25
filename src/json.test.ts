@@ -120,6 +120,7 @@ describe("--print-hook", () => {
     expect(text.startsWith("#!/bin/sh\n")).toBe(true);
     expect(text).toContain("--offline || exit 1");
     expect(text).toContain("/path/to/launch-guard.mjs");
+    expect(text).toContain("npx -y @voyageurworks/launch-guard-pack . --offline || exit 1");
   });
 
   it("cannot be combined with anything else", async () => {

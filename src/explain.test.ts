@@ -35,6 +35,10 @@ describe("EXPLAIN stays in step with the README", () => {
   it("every entry says what to do", () => {
     for (const [label, text] of Object.entries(EXPLAIN)) expect(text, label).toContain("What to do: ");
   });
+
+  it("every entry stands on its own: --explain prints one, so it can't point at text above or below it", () => {
+    for (const [label, text] of Object.entries(EXPLAIN)) expect(text, label).not.toMatch(/\b(see below|as above|see above|note on \w+ below)\b/i);
+  });
 });
 
 describe("explainLabel", () => {
