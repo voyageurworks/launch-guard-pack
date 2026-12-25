@@ -88,7 +88,7 @@ const USAGE = [
 ].join("\n");
 
 /** Written here because the one-file skill bundle has no package.json beside it; a test keeps the two equal. */
-const VERSION = "0.2.6";
+const VERSION = "0.2.7";
 
 const HINT = "Usage: launch-guard setup | launch-guard [path] [--list <file>] [--offline] [--json] [--pack] [--fail-on <block|warn>] [--init-list [file]] [--print-hook] [--explain <label>] [--help]\n";
 const FAIL_LABEL = `launch-guard: unknown label. Known labels:\n${Object.keys(EXPLAIN).map((l) => `  ${l}`).join("\n")}\n`;
@@ -123,6 +123,7 @@ const HOOK = [
   "# launch-guard pre-push hook. Save this as .git/hooks/pre-push and make it executable (chmod +x).",
   "# Replace the path with the place you keep launch-guard.mjs. Git runs hooks from the top of the repository.",
   "# Any non-zero result stops the push: 1 means a blocking finding, 2 means the tool could not run.",
+  "# No such file, because you run it with npx? Use this line instead of the last one: npx -y @voyageurworks/launch-guard-pack . --offline || exit 1",
   'node "/path/to/launch-guard.mjs" . --offline || exit 1',
   "",
 ].join("\n");

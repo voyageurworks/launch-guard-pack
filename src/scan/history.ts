@@ -188,32 +188,42 @@ function scanPatch(sha: string, patch: string[], entries: DenyEntry[], out: Find
   }
 }
 
-/** An address that identifies nobody: a no-reply address, a reserved example domain (RFC 2606), or no address at all. */
+/** A co-author or sign-off line is short; the cap keeps a huge line from slowing the search. */
+const MAX_TRAILER = 1000;
+
+/** Shared addresses that services sign commits with: Dependabot's sign-off and Cursor's agent. They name no person. */
+const SERVICE_ADDRESSES = new Set(["support@github.com", "cursoragent@cursor.com"]);
+
+/** An address that identifies nobody: a no-reply address, a service's own address, a reserved example domain (RFC 2606), or no address at all. */
 function neutralEmail(email: string): boolean {
   const address = email.trim().toLowerCase();
   const at = address.lastIndexOf("@");
-  if (at < 1) return true;
+  if (at < 1 || SERVICE_ADDRESSES.has(address)) return true;
   const domain = address.slice(at + 1);
   if (domain === "users.noreply.github.com" || /^(noreply|no-reply|donotreply)$/.test(address.slice(0, at))) return true;
   return /(^|\.)(example\.(com|net|org)|example|invalid|test|localhost)$/.test(domain);
 }
 
 /**
- * How many real email addresses the published commits carry. Needs no private list, so it also works in CI. Only commits on a branch,
+ * How many real email addresses the published commits carry, as author or committer or in a closing line such as Co-authored-by
+ * (GitHub adds those to a squash merge by itself). Needs no private list, so it also works in CI. Only commits on a branch,
  * tag or remote branch count (the reflog is local). The finding holds two numbers, never an address or a name. When git fails or times
  * out the answer is "history incomplete", never silence.
  */
 export function authorEmails(root: string, maxBuffer = MAX_BUFFER): Finding | null {
   let text: string;
   try {
-    text = git(root, ["log", "--branches", "--tags", "--remotes", "--format=%ae%x00%ce"], maxBuffer);
+    text = git(root, ["log", "--branches", "--tags", "--remotes", "-z", "--format=%ae%n%ce%n%B"], maxBuffer);
   } catch {
     return note("info", "history incomplete");
   }
   const addresses = new Set<string>();
   let commits = 0;
-  for (const line of text.split(/\r?\n/)) {
-    const real = line.split(SEP).filter((email) => !neutralEmail(email));
+  for (const record of text.split("\0")) {
+    const [author = "", committer = "", ...message] = record.split(/\r?\n/);
+    // Read line by line: git's own trailer list misses a Co-authored-by that is followed by more text, as in a squash message.
+    const named = message.flatMap((line) => /^\s*(?:co-authored-by|signed-off-by)\s*:.*?([^<>\s]+@[^<>\s]+)/i.exec(line.slice(0, MAX_TRAILER))?.[1] ?? []);
+    const real = [author, committer, ...named].filter((email) => !neutralEmail(email));
     if (real.length > 0) commits++;
     for (const email of real) addresses.add(email.trim().toLowerCase());
   }

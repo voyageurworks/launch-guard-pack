@@ -262,6 +262,35 @@ describe("authorEmails", () => {
     }
   }, SLOW);
 
+  it("counts an address in a co-author or sign-off line, which a squash merge adds by itself", () => {
+    const repo = makeRepo();
+    try {
+      const at = "@";
+      repo.commit(`tidy\n\nCo-authored-by: Test Bot <123+bot${at}users.noreply.github.com>`, { "a.txt": "a" });
+      repo.commit(`bump\n\nSigned-off-by: dependabot[bot] <support${at}github.com>\nCo-authored-by: Cursor <cursoragent${at}cursor.com>`, { "a.txt": "e" });
+      repo.commit(`mention ${real("prose").email} in a sentence`, { "a.txt": "b" });
+      expect(authorEmails(repo.root)).toBeNull();
+      repo.commit(`merge\n\nbody text\n\nCo-authored-by: Test Person <${real("person").email}>`, { "a.txt": "c" });
+      repo.commit(`fix\n\nSigned-off-by: Test Person <${real("Person").email}>\nco-authored-by: Other <${real("other").email}>`, { "a.txt": "d" });
+      expect(authorEmails(repo.root)?.file).toBe("2 addresses in 2 commits");
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("finds those lines anywhere in a message and ignores other lines that hold an address", () => {
+    const repo = makeRepo();
+    try {
+      repo.commit(`one\n\nMessage-ID: <${real("mail-id").email}>\nReported-by: Someone <${real("reporter").email}>`, { "a.txt": "a" });
+      expect(authorEmails(repo.root)).toBeNull();
+      repo.commit(`squash\n\n* first\n\nCo-authored-by: Test Person <${real("person").email}>\n\n* second change`, { "a.txt": "b" });
+      repo.commit(`plain\n\nSigned-off-by: ${real("other").email}`, { "a.txt": "c" });
+      expect(authorEmails(repo.root)?.file).toBe("2 addresses in 2 commits");
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
   it("says nothing about no-reply addresses, reserved example domains or a missing address", () => {
     const repo = makeRepo();
     try {
