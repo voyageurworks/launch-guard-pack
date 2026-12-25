@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { isEnvFile } from "../files.js";
 import type { RepoFile } from "../files.js";
 import type { Finding, Label, Severity } from "../types.js";
@@ -84,6 +84,8 @@ export function scanPackageFiles(root: string, files: RepoFile[]): Finding[] {
   return findings;
 }
 
+type Manifest = { files?: unknown; scripts?: unknown; bin?: unknown; main?: unknown; exports?: unknown; types?: unknown; typings?: unknown };
+
 /** True when `target` names a file inside the unpacked package. A path that leaves the package is never looked at. */
 function shipsFile(root: string, target: string): boolean {
   const full = resolve(root, target);
@@ -98,13 +100,15 @@ function shipsFile(root: string, target: string): boolean {
 
 /**
  * True when `bin` or `main` names a file that would not ship, usually because the build did not run first. `main` follows Node's
- * own lookup (the usual endings, a folder's index, then the package's index.js). `exports` has too many forms to judge here.
+ * own lookup (the usual endings, a folder's index, then the package's index.js). A missing `main` counts only when nothing else can
+ * be used: `npm init` writes one that programs, type packages and packages with `exports` often leave behind.
  */
-function programFileMissing(root: string, manifest: { bin?: unknown; main?: unknown }): boolean {
+function programFileMissing(root: string, manifest: Manifest): boolean {
   const { bin, main } = manifest;
-  const bins = typeof bin === "object" && bin !== null ? Object.values(bin) : [bin];
-  if (bins.some((b) => typeof b === "string" && b !== "" && !shipsFile(root, b))) return true;
-  if (typeof main !== "string" || main === "") return false;
+  const bins = (typeof bin === "object" && bin !== null ? Object.values(bin) : [bin]).filter((b) => typeof b === "string" && b !== "") as string[];
+  // npm reads a bin path as starting at the package folder, also when it is written with a leading slash.
+  if (bins.some((b) => !shipsFile(root, posix.join("/", b.replace(/\\/g, "/")).slice(1)))) return true;
+  if (typeof main !== "string" || main === "" || bins.length > 0 || manifest.exports || manifest.types || manifest.typings) return false;
   const endings = ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"];
   return !endings.some((e) => shipsFile(root, main + e)) && !shipsFile(root, "index.js");
 }
@@ -115,7 +119,7 @@ function programFileMissing(root: string, manifest: { bin?: unknown; main?: unkn
  * `bin` and `main` name are in the package. The finding never repeats a path from the file.
  */
 export function scanPackageManifest(root: string, sourceRoot: string): Finding[] {
-  let manifest: { files?: unknown; scripts?: unknown; bin?: unknown; main?: unknown };
+  let manifest: Manifest;
   try {
     const parsed: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];

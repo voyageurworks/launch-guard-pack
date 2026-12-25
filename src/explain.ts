@@ -46,7 +46,7 @@ export const EXPLAIN: Record<Label, string> = {
   "source map in package": "`--pack`: a `.map` file would ship with your source text inside, or is not valid JSON\nWhat to do: Turn off `sourcesContent` or do not publish maps",
   "no files list in package": "`--pack`: `package.json` has no `files` list and the source folder has no `.npmignore`\nWhat to do: Add a `files` list so only what you name ships",
   "install script in package": "`--pack`: an `install`, `preinstall` or `postinstall` script runs on every consumer's machine\nWhat to do: Check that you mean it",
-  "program file missing from package": "`--pack`: the file that `bin` or `main` names would not ship, so the published package could not start. Usually the build did not run first\nWhat to do: Build first, then run `--pack` again; check the `files` list",
+  "program file missing from package": "`--pack`: the file that `bin` or `main` names would not ship, so the published package would not work. Usually the build did not run first\nWhat to do: Build first, then run `--pack` again; check the `files` list",
   "unsafe path in package": "`--pack`: the tarball held a link (not created) or a name that could leave the folder (not written)\nWhat to do: Look at how the package is built",
   "link in package": "`--pack`: the tarball held a link (not created) or a name that could leave the folder (not written)\nWhat to do: Look at how the package is built",
   "packed without running scripts": "`--pack` notes: scripts did not run, git history is not in a package, and how many files and bytes would ship\nWhat to do: Informational",

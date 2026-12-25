@@ -35,7 +35,7 @@ git -C repo.git bundle create ../repo-backup.bundle --all
 Public Name <12345+login@users.noreply.github.com> <old.address@mail.example>
 ```
 
-`messages.txt`, which removes the co-author lines (a mailmap does not touch message text):
+`messages.txt`, which removes the co-author lines (a mailmap does not touch message text; add a second line for `Signed-off-by` if you use it):
 
 ```text
 regex:(?im)^Co-authored-by:.*<old\.address@mail\.example>\s*$==>

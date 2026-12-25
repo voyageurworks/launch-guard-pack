@@ -231,7 +231,7 @@ var EXPLAIN = {
   "source map in package": "`--pack`: a `.map` file would ship with your source text inside, or is not valid JSON\nWhat to do: Turn off `sourcesContent` or do not publish maps",
   "no files list in package": "`--pack`: `package.json` has no `files` list and the source folder has no `.npmignore`\nWhat to do: Add a `files` list so only what you name ships",
   "install script in package": "`--pack`: an `install`, `preinstall` or `postinstall` script runs on every consumer's machine\nWhat to do: Check that you mean it",
-  "program file missing from package": "`--pack`: the file that `bin` or `main` names would not ship, so the published package could not start. Usually the build did not run first\nWhat to do: Build first, then run `--pack` again; check the `files` list",
+  "program file missing from package": "`--pack`: the file that `bin` or `main` names would not ship, so the published package would not work. Usually the build did not run first\nWhat to do: Build first, then run `--pack` again; check the `files` list",
   "unsafe path in package": "`--pack`: the tarball held a link (not created) or a name that could leave the folder (not written)\nWhat to do: Look at how the package is built",
   "link in package": "`--pack`: the tarball held a link (not created) or a name that could leave the folder (not written)\nWhat to do: Look at how the package is built",
   "packed without running scripts": "`--pack` notes: scripts did not run, git history is not in a package, and how many files and bytes would ship\nWhat to do: Informational",
@@ -547,7 +547,7 @@ function scanRepoBasics(root, files, lower) {
 
 // dist/scan/pack.js
 import { existsSync as existsSync4, readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
-import { isAbsolute, join as join5, relative, resolve, sep } from "node:path";
+import { isAbsolute, join as join5, posix, relative, resolve, sep } from "node:path";
 var AGENT_DIRS = /* @__PURE__ */ new Set([".claude", ".codex", ".cursor", ".gemini", ".windsurf"]);
 var SSH_KEY = /^id_(?:rsa|dsa|ecdsa|ed25519)$/;
 var MAX_MAP_BYTES = 64 * 1024 * 1024;
@@ -630,10 +630,10 @@ function shipsFile(root, target) {
 }
 function programFileMissing(root, manifest) {
   const { bin, main: main2 } = manifest;
-  const bins = typeof bin === "object" && bin !== null ? Object.values(bin) : [bin];
-  if (bins.some((b) => typeof b === "string" && b !== "" && !shipsFile(root, b)))
+  const bins = (typeof bin === "object" && bin !== null ? Object.values(bin) : [bin]).filter((b) => typeof b === "string" && b !== "");
+  if (bins.some((b) => !shipsFile(root, posix.join("/", b.replace(/\\/g, "/")).slice(1))))
     return true;
-  if (typeof main2 !== "string" || main2 === "")
+  if (typeof main2 !== "string" || main2 === "" || bins.length > 0 || manifest.exports || manifest.types || manifest.typings)
     return false;
   const endings = ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"];
   return !endings.some((e) => shipsFile(root, main2 + e)) && !shipsFile(root, "index.js");

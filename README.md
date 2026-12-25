@@ -229,7 +229,7 @@ Each line looks like `path:line label (list entry N)`, grouped by level. The las
 | source map with sources, source map in package | `--pack`: a `.map` file would ship with your source text inside, or is not valid JSON | Turn off `sourcesContent` or do not publish maps |
 | no files list in package | `--pack`: `package.json` has no `files` list and the source folder has no `.npmignore` | Add a `files` list so only what you name ships |
 | install script in package | `--pack`: an `install`, `preinstall` or `postinstall` script runs on every consumer's machine | Check that you mean it |
-| program file missing from package | `--pack`: the file that `bin` or `main` names would not ship, so the published package could not start. Usually the build did not run first | Build first, then run `--pack` again; check the `files` list |
+| program file missing from package | `--pack`: the file that `bin` or `main` names would not ship, so the published package would not work. Usually the build did not run first | Build first, then run `--pack` again; check the `files` list |
 | link in package, unsafe path in package | `--pack`: the tarball held a link (not created) or a name that could leave the folder (not written) | Look at how the package is built |
 | packed without running scripts, history not part of a package, package contents | `--pack` notes: scripts did not run, git history is not in a package, and how many files and bytes would ship | Informational |
 | checks skipped: no private list, private list has no entries | The personal and restricted checks had nothing to use | Create and fill in your list |
