@@ -153,6 +153,7 @@ RESULT: FAIL
 | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules` or a `memory/` folder | warn |
 | `package.json` has no `files` list and the folder has no `.npmignore`, so npm used its default rules | warn |
 | An `install`, `preinstall` or `postinstall` script (it runs on the machine of everyone who installs the package) | warn |
+| The file that `bin` or `main` names is not in the package (often because the build did not run) | warn |
 | Symbolic links, hard links, and names that could climb out of the folder | info / warn |
 
 Session files and instruction files inside a bundled `node_modules/` are not flagged (they belong to someone else's package); everything else, including secrets, applies there too. The test-folder rule from "Reading the report" still applies to what ships: a secret under a shipped `test/` or `fixtures/` folder only warns, so look at warnings there.
@@ -160,7 +161,7 @@ Session files and instruction files inside a bundled `node_modules/` are not fla
 What it does not do:
 
 - **npm only.** It calls `npm pack`. pnpm and yarn workspaces are not treated specially, and a monorepo needs the path of each package.
-- **Scripts do not run.** If the files you publish are made by a `prepack` or `build` step, run that step first, or `dist/` will be missing and the report will not describe what you really ship. When scripts are removed from the packed copy, a `.git` folder, any `node_modules` folder (the top-level one is linked back so bundled dependencies still ship) and symbolic links are left out of that copy, which npm would leave out of the package as well.
+- **Scripts do not run.** If the files you publish are made by a `prepack` or `build` step, run that step first, or `dist/` will be missing and the report will not describe what you really ship. A missing `bin` or `main` file is reported; other missing files, and `exports`, are not. When scripts are removed from the packed copy, a `.git` folder, any `node_modules` folder (the top-level one is linked back so bundled dependencies still ship) and symbolic links are left out of that copy, which npm would leave out of the package as well.
 - **No comparison with the version on npm**, no network, and no check of what is already published.
 - **It checks names and structure plus the same line scanners.** A secret with no key word beside it is still invisible; files over 1 MiB (10 MiB for `.ipynb` notebooks) are not read by the secret scanner (a "file skipped" note says so), though source maps are parsed up to 64 MiB.
 
@@ -209,7 +210,7 @@ Each line looks like `path:line label (list entry N)`, grouped by level. The las
 | list inside repo | Your private list is inside the folder being scanned | Move it out of the repo |
 | secret in history | A secret appears in an old version of a file | See the note on history below |
 | term in history | A list entry appears in an old commit, message, author or ref name | See the note on history below |
-| author email in commits | Commits on a branch or tag carry an author or committer email that is not a no-reply address (GitHub's, or any `noreply@`) or a reserved example address. Anyone can read it once the repository is public. Only the counts are shown | `git log --all --format=%ae%n%ce` lists them on your own screen. If one should not be public, turn on "Keep my email addresses private" in GitHub's email settings, set `git config user.email` to your no-reply address, and publish from a fresh repository |
+| author email in commits | Commits on a branch or tag carry an email, as author or committer or in a `Co-authored-by` or `Signed-off-by` line, that is not a no-reply address (GitHub's, or any `noreply@`) or a reserved example address. Anyone can read it once the repository is public. Only the counts are shown | `git log --all --format="%ae%n%ce%n%B"` lists them on your own screen. If one should not be public, turn on "Keep my email addresses private" in GitHub's email settings, set `git config user.email` to your no-reply address, and publish from a fresh repository |
 | recommend a fresh repository | A rewrite leftover (`refs/original`) or a hidden pull-request ref on a remote would stay reachable | Publish from a brand-new repository with no old history |
 | unreachable object | Git still holds an object that no branch reaches. Staging, amending, rebasing and `git stash drop` all leave these until git cleans up. They are local and a push does not publish them | A warn, not proof of a leak: check that nothing sensitive was in the file you changed. To clear them, run `git reflog expire --expire-unreachable=now --all`, then `git gc --prune=now` (`git gc --prune=now` alone only clears re-staged blobs and dropped stash entries, because the reflog still holds commits left by an amend or rebase) |
 | extra ref | A branch, tag or stash beyond the current branch | Check whether it should be public |
@@ -228,6 +229,7 @@ Each line looks like `path:line label (list entry N)`, grouped by level. The las
 | source map with sources, source map in package | `--pack`: a `.map` file would ship with your source text inside, or is not valid JSON | Turn off `sourcesContent` or do not publish maps |
 | no files list in package | `--pack`: `package.json` has no `files` list and the source folder has no `.npmignore` | Add a `files` list so only what you name ships |
 | install script in package | `--pack`: an `install`, `preinstall` or `postinstall` script runs on every consumer's machine | Check that you mean it |
+| program file missing from package | `--pack`: the file that `bin` or `main` names would not ship, so the published package could not start. Usually the build did not run first | Build first, then run `--pack` again; check the `files` list |
 | link in package, unsafe path in package | `--pack`: the tarball held a link (not created) or a name that could leave the folder (not written) | Look at how the package is built |
 | packed without running scripts, history not part of a package, package contents | `--pack` notes: scripts did not run, git history is not in a package, and how many files and bytes would ship | Informational |
 | checks skipped: no private list, private list has no entries | The personal and restricted checks had nothing to use | Create and fill in your list |

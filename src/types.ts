@@ -44,6 +44,7 @@ export type Label =
   | "source map in package"
   | "no files list in package"
   | "install script in package"
+  | "program file missing from package"
   | "unsafe path in package"
   | "link in package"
   | "packed without running scripts"

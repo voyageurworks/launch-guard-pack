@@ -31,7 +31,7 @@ BLOCK (1)
   95a219e:app.js:1 secret in history
 ```
 
-Old commits stay reachable. If a real secret was ever committed, **revoke it first** (it counts as leaked), then remove it from history with a tool built for that (for example `git filter-repo`) before the repository goes public. launch-guard only reports; it never rewrites history.
+Old commits stay reachable. If a real secret was ever committed, **revoke it first** (it counts as leaked), then remove it from history with a tool built for that (for example `git filter-repo`) before the repository goes public. launch-guard only reports; it never rewrites history. For an email address or a name in public commits, see [how to remove it](remove-an-email-from-public-history.md).
 
 ## 4. Check what you are about to publish to npm
 

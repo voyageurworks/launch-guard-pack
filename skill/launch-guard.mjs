@@ -3,7 +3,7 @@
 // dist/cli.js
 import { execFileSync as execFileSync5 } from "node:child_process";
 import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync3, realpathSync as realpathSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename2, dirname as dirname2, join as join10, resolve as resolve3 } from "node:path";
+import { basename as basename2, dirname as dirname2, join as join10, resolve as resolve4 } from "node:path";
 
 // dist/denylist.js
 import { readFileSync } from "node:fs";
@@ -26,9 +26,9 @@ function loadDenyList(file) {
     const entry = i + 1;
     if (line.trim() === "" || line.startsWith("#"))
       return;
-    const sep2 = line.indexOf("|");
-    const kind = sep2 < 0 ? "" : line.slice(0, sep2).trim();
-    const source = sep2 < 0 ? "" : line.slice(sep2 + 1);
+    const sep3 = line.indexOf("|");
+    const kind = sep3 < 0 ? "" : line.slice(0, sep3).trim();
+    const source = sep3 < 0 ? "" : line.slice(sep3 + 1);
     if (kind !== "personal" && kind !== "restricted" || source === "") {
       invalid.push(entry);
       return;
@@ -200,7 +200,7 @@ var EXPLAIN = {
   "list inside repo": "Your private list is inside the folder being scanned\nWhat to do: Move it out of the repo",
   "secret in history": "A secret appears in an old version of a file\nWhat to do: See the note on history below",
   "term in history": "A list entry appears in an old commit, message, author or ref name\nWhat to do: See the note on history below",
-  "author email in commits": "Commits on a branch or tag carry an author or committer email that is not a no-reply address (GitHub's, or any `noreply@`) or a reserved example address. Anyone can read it once the repository is public. Only the counts are shown\nWhat to do: `git log --all --format=%ae%n%ce` lists them on your own screen. If one should not be public, turn on \"Keep my email addresses private\" in GitHub's email settings, set `git config user.email` to your no-reply address, and publish from a fresh repository",
+  "author email in commits": 'Commits on a branch or tag carry an email, as author or committer or in a `Co-authored-by` or `Signed-off-by` line, that is not a no-reply address (GitHub\'s, or any `noreply@`) or a reserved example address. Anyone can read it once the repository is public. Only the counts are shown\nWhat to do: `git log --all --format="%ae%n%ce%n%B"` lists them on your own screen. If one should not be public, turn on "Keep my email addresses private" in GitHub\'s email settings, set `git config user.email` to your no-reply address, and publish from a fresh repository',
   "history incomplete": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
   "no commits": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
   "recommend a fresh repository": "A rewrite leftover (`refs/original`) or a hidden pull-request ref on a remote would stay reachable\nWhat to do: Publish from a brand-new repository with no old history",
@@ -231,6 +231,7 @@ var EXPLAIN = {
   "source map in package": "`--pack`: a `.map` file would ship with your source text inside, or is not valid JSON\nWhat to do: Turn off `sourcesContent` or do not publish maps",
   "no files list in package": "`--pack`: `package.json` has no `files` list and the source folder has no `.npmignore`\nWhat to do: Add a `files` list so only what you name ships",
   "install script in package": "`--pack`: an `install`, `preinstall` or `postinstall` script runs on every consumer's machine\nWhat to do: Check that you mean it",
+  "program file missing from package": "`--pack`: the file that `bin` or `main` names would not ship, so the published package could not start. Usually the build did not run first\nWhat to do: Build first, then run `--pack` again; check the `files` list",
   "unsafe path in package": "`--pack`: the tarball held a link (not created) or a name that could leave the folder (not written)\nWhat to do: Look at how the package is built",
   "link in package": "`--pack`: the tarball held a link (not created) or a name that could leave the folder (not written)\nWhat to do: Look at how the package is built",
   "packed without running scripts": "`--pack` notes: scripts did not run, git history is not in a package, and how many files and bytes would ship\nWhat to do: Informational",
@@ -546,7 +547,7 @@ function scanRepoBasics(root, files, lower) {
 
 // dist/scan/pack.js
 import { existsSync as existsSync4, readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
-import { join as join5 } from "node:path";
+import { isAbsolute, join as join5, relative, resolve, sep } from "node:path";
 var AGENT_DIRS = /* @__PURE__ */ new Set([".claude", ".codex", ".cursor", ".gemini", ".windsurf"]);
 var SSH_KEY = /^id_(?:rsa|dsa|ecdsa|ed25519)$/;
 var MAX_MAP_BYTES = 64 * 1024 * 1024;
@@ -616,6 +617,27 @@ function scanPackageFiles(root, files) {
   }
   return findings;
 }
+function shipsFile(root, target) {
+  const full = resolve(root, target);
+  const inside = relative(root, full);
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside))
+    return false;
+  try {
+    return statSync2(full).isFile();
+  } catch {
+    return false;
+  }
+}
+function programFileMissing(root, manifest) {
+  const { bin, main: main2 } = manifest;
+  const bins = typeof bin === "object" && bin !== null ? Object.values(bin) : [bin];
+  if (bins.some((b) => typeof b === "string" && b !== "" && !shipsFile(root, b)))
+    return true;
+  if (typeof main2 !== "string" || main2 === "")
+    return false;
+  const endings = ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"];
+  return !endings.some((e) => shipsFile(root, main2 + e)) && !shipsFile(root, "index.js");
+}
 function scanPackageManifest(root, sourceRoot) {
   let manifest;
   try {
@@ -630,6 +652,8 @@ function scanPackageManifest(root, sourceRoot) {
   if (!Array.isArray(manifest.files) && !existsSync4(join5(sourceRoot, ".npmignore"))) {
     findings.push(make("warn", "package.json", "no files list in package"));
   }
+  if (programFileMissing(root, manifest))
+    findings.push(make("warn", "package.json", "program file missing from package"));
   const scripts = manifest.scripts;
   if (typeof scripts === "object" && scripts !== null) {
     const s = scripts;
@@ -660,7 +684,7 @@ function skippedNotes(files, entries) {
 
 // dist/pack/tar.js
 import { mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname, join as join6, resolve, sep } from "node:path";
+import { dirname, join as join6, resolve as resolve2, sep as sep2 } from "node:path";
 import { gunzipSync } from "node:zlib";
 var TarError = class extends Error {
   constructor(message) {
@@ -748,7 +772,7 @@ function extractTarball(tgz, dest, options = {}) {
   } catch {
     throw new TarError("not a readable gzip archive");
   }
-  const root = resolve(dest);
+  const root = resolve2(dest);
   const files = /* @__PURE__ */ new Set();
   const links = /* @__PURE__ */ new Set();
   let unsafe = 0;
@@ -819,7 +843,7 @@ function extractTarball(tgz, dest, options = {}) {
     if (total > maxTotalBytes)
       throw new TarError("archive is too large");
     const target = join6(root, ...clean.split("/"));
-    if (!target.startsWith(root + sep)) {
+    if (!target.startsWith(root + sep2)) {
       unsafe++;
       continue;
     }
@@ -1292,19 +1316,19 @@ function scanSecrets(root, entries = [], listing) {
 
 // dist/scan/terms.js
 import { readFileSync as readFileSync7, realpathSync as realpathSync2 } from "node:fs";
-import { isAbsolute, join as join9, relative, resolve as resolve2 } from "node:path";
+import { isAbsolute as isAbsolute2, join as join9, relative as relative2, resolve as resolve3 } from "node:path";
 function real(p) {
   try {
     return realpathSync2(p);
   } catch {
-    return resolve2(p);
+    return resolve3(p);
   }
 }
 function insideRepo(root, file) {
-  let rel = relative(real(root), real(file));
+  let rel = relative2(real(root), real(file));
   if (process.platform === "win32" && /^[a-z]:/i.test(rel))
     return null;
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel))
+  if (rel === "" || rel.startsWith("..") || isAbsolute2(rel))
     return null;
   rel = rel.replace(/\\/g, "/");
   return rel;
@@ -1526,10 +1550,12 @@ function scanPatch(sha, patch, entries, out, binaries) {
     }
   }
 }
+var MAX_TRAILER = 1e3;
+var SERVICE_ADDRESSES = /* @__PURE__ */ new Set(["support@github.com", "cursoragent@cursor.com"]);
 function neutralEmail(email) {
   const address = email.trim().toLowerCase();
   const at = address.lastIndexOf("@");
-  if (at < 1)
+  if (at < 1 || SERVICE_ADDRESSES.has(address))
     return true;
   const domain = address.slice(at + 1);
   if (domain === "users.noreply.github.com" || /^(noreply|no-reply|donotreply)$/.test(address.slice(0, at)))
@@ -1539,14 +1565,16 @@ function neutralEmail(email) {
 function authorEmails(root, maxBuffer = MAX_BUFFER) {
   let text;
   try {
-    text = git(root, ["log", "--branches", "--tags", "--remotes", "--format=%ae%x00%ce"], maxBuffer);
+    text = git(root, ["log", "--branches", "--tags", "--remotes", "-z", "--format=%ae%n%ce%n%B"], maxBuffer);
   } catch {
     return note2("info", "history incomplete");
   }
   const addresses = /* @__PURE__ */ new Set();
   let commits = 0;
-  for (const line of text.split(/\r?\n/)) {
-    const real2 = line.split(SEP).filter((email) => !neutralEmail(email));
+  for (const record of text.split("\0")) {
+    const [author = "", committer = "", ...message] = record.split(/\r?\n/);
+    const named = message.flatMap((line) => /^\s*(?:co-authored-by|signed-off-by)\s*:.*?([^<>\s]+@[^<>\s]+)/i.exec(line.slice(0, MAX_TRAILER))?.[1] ?? []);
+    const real2 = [author, committer, ...named].filter((email) => !neutralEmail(email));
     if (real2.length > 0)
       commits++;
     for (const email of real2)
@@ -2157,7 +2185,7 @@ function parseArgs(argv) {
   return { help: false, hook: false, init, path: path ?? ".", list, offline, json, pack, failOn: failOn ?? "block", explain };
 }
 function insideGitRepo(p) {
-  let dir = dirname2(resolve3(p));
+  let dir = dirname2(resolve4(p));
   for (; ; ) {
     if (existsSync5(join10(dir, ".git")))
       return true;
@@ -2168,7 +2196,7 @@ function insideGitRepo(p) {
   }
 }
 function initList(target, io) {
-  const file = resolve3(target);
+  const file = resolve4(target);
   if (existsSync5(file)) {
     io.err(FAIL_EXISTS);
     return 2;
@@ -2206,7 +2234,7 @@ function isRepoRoot(root) {
     if (top === "")
       return false;
     const norm = (p) => {
-      const r = resolve3(realpathSync3.native(p));
+      const r = resolve4(realpathSync3.native(p));
       return process.platform === "win32" ? r.toLowerCase() : r;
     };
     return norm(top) === norm(root);
@@ -2286,7 +2314,7 @@ async function run(argv, io, scanners) {
   }
   if (args.init !== void 0)
     return initList(args.init ?? defaultDenyListPath(), io);
-  const root = resolve3(args.path);
+  const root = resolve4(args.path);
   if (!isReadableDir(root)) {
     io.err(FAIL_PATH);
     return 2;
@@ -2295,7 +2323,7 @@ async function run(argv, io, scanners) {
   let entries = [];
   let listFile;
   const explicit = args.list !== null;
-  const file = explicit ? resolve3(args.list) : defaultDenyListPath();
+  const file = explicit ? resolve4(args.list) : defaultDenyListPath();
   if (explicit || existsSync5(file)) {
     const loaded = loadDenyList(file);
     if (loaded.problem !== null) {

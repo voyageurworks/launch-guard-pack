@@ -152,6 +152,34 @@ describe("scanPackageManifest", () => {
     expect(manifest("{ not json")).toEqual([]);
   });
 
+  describe("program files", () => {
+    const shipped = (fields: object, files: string[]) =>
+      pick(scanPackageManifest(pkg({ "package.json": JSON.stringify({ files: ["dist"], ...fields }), ...Object.fromEntries(files.map((f) => [f, "1"])) }), pkg({ "p.txt": "p" })));
+    const missing = ["warn:program file missing from package:package.json"];
+
+    it.each([
+      ["a bin path as text", { bin: "dist/main.js" }],
+      ["a bin map", { bin: { a: "./dist/main.js", b: "dist/other.js" } }],
+      ["main", { main: "dist/index.js" }],
+      ["a bin outside the package", { bin: "../outside.js" }],
+      ["a bin that is a folder", { bin: "dist" }],
+    ])("warns once when %s is not in the package", (_name, fields) => {
+      expect(shipped(fields, ["dist/readme.txt"])).toEqual(missing);
+    });
+
+    it.each([
+      ["bin and main that ship", { bin: { a: "./dist/main.js" }, main: "dist/index.js" }, ["dist/main.js", "dist/index.js"]],
+      ["main without its ending", { main: "./dist/index" }, ["dist/index.js"]],
+      ["main that names a folder", { main: "dist" }, ["dist/index.js"]],
+      ["a missing main with an index.js that Node uses instead", { main: "dist/gone.js" }, ["index.js"]],
+      ["no main and no bin", {}, []],
+      ["values that are not text", { bin: { a: 3 }, main: ["x"] }, []],
+      ["an empty bin and main", { bin: "", main: "" }, []],
+    ])("is quiet about %s", (_name, fields, files) => {
+      expect(shipped(fields, files)).toEqual([]);
+    });
+  });
+
   it("treats a non-array files value as no files list", () => {
     expect(pick(manifest('{"files":"dist"}'))).toEqual(["warn:no files list in package:package.json"]);
   });

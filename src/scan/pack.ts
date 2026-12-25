@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isEnvFile } from "../files.js";
 import type { RepoFile } from "../files.js";
 import type { Finding, Label, Severity } from "../types.js";
@@ -84,12 +84,38 @@ export function scanPackageFiles(root: string, files: RepoFile[]): Finding[] {
   return findings;
 }
 
+/** True when `target` names a file inside the unpacked package. A path that leaves the package is never looked at. */
+function shipsFile(root: string, target: string): boolean {
+  const full = resolve(root, target);
+  const inside = relative(root, full);
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return false;
+  try {
+    return statSync(full).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Reads the packed package.json for two yes/no facts: whether a `files` list limits what ships (an `.npmignore` in
- * the source folder counts too), and whether an install-time script will run on the consumer's machine.
+ * True when `bin` or `main` names a file that would not ship, usually because the build did not run first. `main` follows Node's
+ * own lookup (the usual endings, a folder's index, then the package's index.js). `exports` has too many forms to judge here.
+ */
+function programFileMissing(root: string, manifest: { bin?: unknown; main?: unknown }): boolean {
+  const { bin, main } = manifest;
+  const bins = typeof bin === "object" && bin !== null ? Object.values(bin) : [bin];
+  if (bins.some((b) => typeof b === "string" && b !== "" && !shipsFile(root, b))) return true;
+  if (typeof main !== "string" || main === "") return false;
+  const endings = ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"];
+  return !endings.some((e) => shipsFile(root, main + e)) && !shipsFile(root, "index.js");
+}
+
+/**
+ * Reads the packed package.json for three yes/no facts: whether a `files` list limits what ships (an `.npmignore` in
+ * the source folder counts too), whether an install-time script will run on the consumer's machine, and whether the files that
+ * `bin` and `main` name are in the package. The finding never repeats a path from the file.
  */
 export function scanPackageManifest(root: string, sourceRoot: string): Finding[] {
-  let manifest: { files?: unknown; scripts?: unknown };
+  let manifest: { files?: unknown; scripts?: unknown; bin?: unknown; main?: unknown };
   try {
     const parsed: unknown = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return [];
@@ -101,6 +127,7 @@ export function scanPackageManifest(root: string, sourceRoot: string): Finding[]
   if (!Array.isArray(manifest.files) && !existsSync(join(sourceRoot, ".npmignore"))) {
     findings.push(make("warn", "package.json", "no files list in package"));
   }
+  if (programFileMissing(root, manifest)) findings.push(make("warn", "package.json", "program file missing from package"));
   const scripts = manifest.scripts;
   if (typeof scripts === "object" && scripts !== null) {
     const s = scripts as Record<string, unknown>;
