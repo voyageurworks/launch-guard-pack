@@ -1,12 +1,13 @@
 # Changelog
 
-## 0.2.7 - 2026-12-24
+## 0.2.7 - 2026-12-28
 
 - **New line in the report: `author email in commits`** (info, so it never fails a run). It says how many email addresses, in how many commits, are not no-reply or example addresses, for example `2 addresses in 9 commits`. `Co-authored-by` and `Signed-off-by` lines count too: GitHub adds them to squash merges by itself. It needs no private list, so it also works in CI, and it never prints an address.
 - **`--pack` warns when the program itself would not ship:** `program file missing from package` means the file that `bin` or `main` names is not in the package, usually because the build did not run first. Found on one of our own packages, which would have published three files and no program.
 - New guide: [your email address or name is in public commits](docs/remove-an-email-from-public-history.md), with the steps that work and what stays reachable on GitHub.
 - **`--explain "secret in history"` now answers.** It said "see the note on history below" with nothing below it, in the README too. Five other explanations also pointed at text you could not see there. `--print-hook` now names the line to use if you run the tool with `npx`.
 - **`launch-guard --version`** (or `-v`) prints the version. It used to answer "unrecognised or incomplete arguments".
+- The Claude Code plugin carries the version of the package again. It had stayed at 0.2.4, so Claude Code could miss an update.
 - macOS: a job GitHub never assigned a runner to no longer turns the `macOS` workflow red. The Mac jobs run in `macOS jobs`; `macOS result` still fails on a real macOS failure, and names every job that never got a runner in the job summary and a warning.
 
 ## 0.2.6 - 2026-12-08
