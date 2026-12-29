@@ -2,7 +2,7 @@
 
 // dist/cli.js
 import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync4, realpathSync as realpathSync4, statSync as statSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename2, dirname as dirname2, join as join10, resolve as resolve5 } from "node:path";
+import { basename as basename2, dirname as dirname4, join as join11, resolve as resolve7 } from "node:path";
 
 // dist/denylist.js
 import { readFileSync } from "node:fs";
@@ -25,9 +25,9 @@ function loadDenyList(file) {
     const entry = i + 1;
     if (line.trim() === "" || line.startsWith("#"))
       return;
-    const sep4 = line.indexOf("|");
-    const kind = sep4 < 0 ? "" : line.slice(0, sep4).trim();
-    const source = sep4 < 0 ? "" : line.slice(sep4 + 1);
+    const sep5 = line.indexOf("|");
+    const kind = sep5 < 0 ? "" : line.slice(0, sep5).trim();
+    const source = sep5 < 0 ? "" : line.slice(sep5 + 1);
     if (kind !== "personal" && kind !== "restricted" || source === "") {
       invalid.push(entry);
       return;
@@ -117,7 +117,7 @@ function trustedPath(value, root, home = homedir2()) {
   const entries = WINDOWS ? value.match(/(?:"[^"]*(?:"|$)|[^;])+/g) ?? [] : value.split(delimiter);
   const roots = isInside(home, root) || isInside(real(home), real(root)) ? [] : [resolve(root), real(root)];
   const kept = entries.filter((entry) => {
-    const folder = WINDOWS ? entry.replace(/"/g, "") : entry;
+    const folder = WINDOWS ? entry.replace(/"/g, "").replace(/^[\\/]{2}[?.][\\/](?:UNC(?=[\\/])|(?=[a-z]:))/i, (p) => /UNC$/i.test(p) ? "\\" : "") : entry;
     if (WINDOWS ? !/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(folder) : !isAbsolute(folder))
       return false;
     if (/[\\/]node_modules[\\/]+\.bin[\\/]*$/i.test(folder))
@@ -146,6 +146,8 @@ var SAFE_OPTIONS = [
   "-c",
   "credential.helper=",
   "-c",
+  "http.saveCookies=false",
+  "-c",
   "log.showSignature=false",
   "-c",
   "diff.submodule=short",
@@ -171,7 +173,7 @@ var SAFE_ENV = {
 };
 function gitBytes(root, args, options = {}) {
   return execFileSync("git", [...SAFE_OPTIONS, ...args], {
-    cwd: root,
+    cwd: options.cwd ?? root,
     env: safeEnv(root, { ...SAFE_ENV, ...options.env }),
     maxBuffer: options.maxBuffer ?? 256 * 1024 * 1024,
     timeout: options.timeout ?? GIT_QUICK_TIMEOUT_MS,
@@ -332,7 +334,7 @@ function explainLabel(label) {
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync, mkdtempSync, readFileSync as readFileSync2, readdirSync as readdirSync2, realpathSync as realpathSync2, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join3 } from "node:path";
+import { dirname, join as join3, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
 var NPM_PACK_TIMEOUT_MS = 12e4;
 var PACK_SCRIPTS = ["prepublish", "prepublishOnly", "prepack", "prepare", "postpack", "publish", "postpublish"];
 var COPY_MAX_FILES = 5e4;
@@ -348,6 +350,47 @@ function readManifest(cwd) {
 function definesPackScripts(manifest) {
   const scripts = manifest.scripts;
   return typeof scripts === "object" && scripts !== null && PACK_SCRIPTS.some((k) => k in scripts);
+}
+function namedByWorkspaces(workspaces, path) {
+  const patterns = Array.isArray(workspaces) ? workspaces : workspaces?.packages;
+  if (!Array.isArray(patterns) || path.split("/").some((part) => part.startsWith(".") || part === "node_modules"))
+    return false;
+  let named = false;
+  for (const given of patterns) {
+    if (typeof given !== "string")
+      continue;
+    const pattern = given.replace(/^!/, "").replace(/^(?:\.?\/)+/, "").replace(/\/+$/, "");
+    if (!/^[\w@.*/-]+$/.test(pattern)) {
+      if (given.startsWith("!"))
+        return false;
+      continue;
+    }
+    const source = pattern.split("/").map((part) => part === "**" ? "(?:[^/]+/)*" : `${part.replace(/[.-]/g, "\\$&").replace(/\*+/g, "[^/]*")}/`).join("");
+    if (new RegExp(`^${source}$`).test(`${path}/`))
+      named = !given.startsWith("!");
+  }
+  return named;
+}
+function workspaceRoot(project) {
+  for (let dir = dirname(resolve2(project)); ; dir = dirname(dir)) {
+    if (namedByWorkspaces(readManifest(dir)?.workspaces, relative2(dir, resolve2(project)).split(sep2).join("/")))
+      return dir;
+    if (dir === dirname(dir))
+      return null;
+  }
+}
+var IGNORE_FILES = [".npmignore", ".gitignore"];
+function ignoreFolders(project) {
+  const root = workspaceRoot(project);
+  if (root === null)
+    return [];
+  const folders = [];
+  for (let dir = dirname(resolve2(project)); ; dir = dirname(dir)) {
+    folders.unshift(dir);
+    if (dir === root)
+      break;
+  }
+  return folders.some((dir) => IGNORE_FILES.some((name) => existsSync2(join3(dir, name)))) ? folders : [];
 }
 function copySanitized(src, dst, manifest) {
   let files = 0;
@@ -401,45 +444,69 @@ function runNpmPack(cwd, destDir, timeoutMs = NPM_PACK_TIMEOUT_MS) {
   const manifest = readManifest(cwd);
   if (manifest === null)
     return null;
-  let copy = null;
+  let work = null;
   try {
-    let packCwd = cwd;
-    if (definesPackScripts(manifest)) {
-      copy = mkdtempSync(join3(tmpdir(), "lg-packsrc-"));
-      if (!copySanitized(cwd, copy, manifest))
-        return null;
-      packCwd = copy;
+    work = mkdtempSync(join3(tmpdir(), "lg-packsrc-"));
+    const start = join3(work, "empty");
+    mkdirSync(start);
+    const above = ignoreFolders(cwd);
+    if (above.length === 0 && !definesPackScripts(manifest) && !/[#%]/.test(resolve2(cwd))) {
+      writeFileSync(join3(start, "package.json"), "{}\n");
+      return spawnPack(start, resolve2(cwd), destDir, timeoutMs, cwd);
     }
-    return spawnPack(packCwd, destDir, timeoutMs, cwd);
+    let folder = start;
+    for (const dir of above) {
+      for (const name of IGNORE_FILES)
+        if (existsSync2(join3(dir, name)))
+          copyFileSync(join3(dir, name), join3(folder, name));
+      folder = join3(folder, "w");
+      mkdirSync(folder);
+    }
+    const copy = above.length === 0 ? join3(work, "copy") : folder;
+    const workspace = relative2(start, copy).split(sep2).join("/");
+    writeFileSync(join3(start, "package.json"), JSON.stringify(above.length === 0 ? {} : { name: "start", private: true, workspaces: [workspace] }));
+    mkdirSync(copy, { recursive: true });
+    if (!copySanitized(cwd, copy, manifest))
+      return null;
+    return spawnPack(start, above.length === 0 ? copy : null, destDir, timeoutMs, cwd, workspace);
   } catch {
     return null;
   } finally {
-    if (copy !== null)
-      rmSync(copy, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (work !== null)
+      rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
-function npm(args, cwd, env, timeout, stdout) {
-  const [command, argv] = process.platform === "win32" ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", "npm", ...args]] : ["npm", args];
-  return spawnSync(command, argv, { cwd, env, timeout, encoding: "utf8", stdio: ["ignore", stdout, "ignore"], windowsHide: true });
-}
-function withGlobalPrefix(env, neutral, timeout) {
-  if (process.platform !== "win32" || Object.keys(env).some((k) => k.toLowerCase() === "npm_config_prefix" && env[k]))
-    return env;
-  const answer = npm(["prefix", "--global"], neutral, env, timeout, "pipe");
-  const prefix = answer.error || answer.status !== 0 ? "" : answer.stdout.trim();
-  return prefix === "" ? null : { ...env, npm_config_prefix: prefix };
-}
-function spawnPack(cwd, destDir, timeoutMs, project) {
-  const env = withGlobalPrefix(safeEnv(project, {
+function npmEnv(project) {
+  const inherited = Object.keys(process.env).filter((key) => /^npm_/i.test(key));
+  return safeEnv(project, {
+    ...Object.fromEntries(inherited.map((key) => [key, void 0])),
     npm_config_ignore_scripts: "true",
+    npm_config_offline: "true",
     npm_config_update_notifier: "false",
     npm_config_audit: "false",
     npm_config_fund: "false",
-    npm_config_logs_max: "0"
-  }), destDir, timeoutMs);
-  if (env === null)
-    return null;
-  const result = npm(["pack", "--ignore-scripts", "--pack-destination", destDir], cwd, env, timeoutMs, "ignore");
+    npm_config_logs_max: "0",
+    COREPACK_ENABLE_PROJECT_SPEC: "0",
+    COREPACK_ENV_FILE: "0",
+    COREPACK_ENABLE_NETWORK: "0"
+  });
+}
+function spawnPack(start, path, destDir, timeout, project, workspace = "") {
+  const env = npmEnv(project);
+  const which = path === null ? `--workspace=${workspace}` : "--workspaces=false";
+  const options = { cwd: start, timeout, windowsHide: true, stdio: ["ignore", "ignore", "ignore"] };
+  const spec = path === null ? null : join3(path, sep2) + ".";
+  let result;
+  if (process.platform === "win32") {
+    const line = `"npm pack ${spec === null ? "" : '"%LG_PACK_PATH%" '}--ignore-scripts ${which} --prefix . --pack-destination "%LG_PACK_OUT%""`;
+    result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/v:off", "/s", "/c", line], {
+      ...options,
+      windowsVerbatimArguments: true,
+      env: { ...env, LG_PACK_PATH: spec ?? "", LG_PACK_OUT: resolve2(destDir) }
+    });
+  } else {
+    result = spawnSync("npm", ["pack", ...spec === null ? [] : [spec], "--ignore-scripts", which, "--prefix", ".", "--pack-destination", resolve2(destDir)], { ...options, env });
+  }
   if (result.error || result.status !== 0)
     return null;
   try {
@@ -623,7 +690,7 @@ function scanRepoBasics(root, files, lower) {
 
 // dist/scan/pack.js
 import { existsSync as existsSync4, readFileSync as readFileSync4, readdirSync as readdirSync3, statSync as statSync2 } from "node:fs";
-import { isAbsolute as isAbsolute2, join as join5, posix, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
+import { isAbsolute as isAbsolute2, join as join5, posix, relative as relative3, resolve as resolve3, sep as sep3 } from "node:path";
 var AGENT_DIRS = /* @__PURE__ */ new Set([".claude", ".codex", ".cursor", ".gemini", ".windsurf"]);
 var SSH_KEY = /^id_(?:rsa|dsa|ecdsa|ed25519)$/;
 var MAX_MAP_BYTES = 64 * 1024 * 1024;
@@ -694,9 +761,9 @@ function scanPackageFiles(root, files) {
   return findings;
 }
 function shipsFile(root, target) {
-  const full = resolve2(root, target);
-  const inside = relative2(root, full);
-  if (inside === "" || inside === ".." || inside.startsWith(`..${sep2}`) || isAbsolute2(inside))
+  const full = resolve3(root, target);
+  const inside = relative3(root, full);
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep3}`) || isAbsolute2(inside))
     return false;
   try {
     return statSync2(full).isFile();
@@ -705,7 +772,8 @@ function shipsFile(root, target) {
   }
 }
 var SCRIPT = /\.(?:[cm]?[jt]sx?|node|wasm|vue|svelte|coffee)$/i;
-var ASSET = /\.(?:css|scss|sass|less|styl|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico|json)$/i;
+var ASSET = /\.(?:css|scss|sass|less|styl|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico|json|mdx?|markdown)$/i;
+var USUAL_TEXT = /^(?:readme|changelog|changes|history|licen[cs]e|copying|notice|security|contributing|code_of_conduct|authors)\b[^/]*$/i;
 function worksWithoutMain(root, manifest, main2) {
   if ([manifest.style, manifest.sass].some((s) => typeof s === "string" && shipsFile(root, s)))
     return true;
@@ -714,7 +782,7 @@ function worksWithoutMain(root, manifest, main2) {
     return false;
   if (Array.isArray(manifest.files) && manifest.files.some((f) => typeof f === "string" && posix.join("/", f) === `/${name}`))
     return false;
-  const shipped = readdirSync3(root, { recursive: true, encoding: "utf8" }).map((p) => p.replace(/\\/g, "/")).filter((p) => p !== "package.json" && !p.split("/").includes("node_modules"));
+  const shipped = readdirSync3(root, { recursive: true, encoding: "utf8" }).map((p) => p.replace(/\\/g, "/")).filter((p) => p !== "package.json" && !USUAL_TEXT.test(p) && !p.split("/").includes("node_modules"));
   return shipped.some((p) => ASSET.test(p)) && !shipped.some((p) => SCRIPT.test(p));
 }
 function programFileMissing(root, manifest) {
@@ -773,7 +841,7 @@ function skippedNotes(files, entries) {
 
 // dist/pack/tar.js
 import { mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname, join as join6, resolve as resolve3, sep as sep3 } from "node:path";
+import { dirname as dirname2, join as join6, resolve as resolve4, sep as sep4 } from "node:path";
 import { gunzipSync } from "node:zlib";
 var TarError = class extends Error {
   constructor(message) {
@@ -861,7 +929,7 @@ function extractTarball(tgz, dest, options = {}) {
   } catch {
     throw new TarError("not a readable gzip archive");
   }
-  const root = resolve3(dest);
+  const root = resolve4(dest);
   const files = /* @__PURE__ */ new Set();
   const links = /* @__PURE__ */ new Set();
   let unsafe = 0;
@@ -932,12 +1000,12 @@ function extractTarball(tgz, dest, options = {}) {
     if (total > maxTotalBytes)
       throw new TarError("archive is too large");
     const target = join6(root, ...clean.split("/"));
-    if (!target.startsWith(root + sep3)) {
+    if (!target.startsWith(root + sep4)) {
       unsafe++;
       continue;
     }
     try {
-      mkdirSync2(dirname(target), { recursive: true });
+      mkdirSync2(dirname2(target), { recursive: true });
       writeFileSync2(target, body);
     } catch {
       unsafe++;
@@ -1404,16 +1472,16 @@ function scanSecrets(root, entries = [], listing) {
 
 // dist/scan/terms.js
 import { readFileSync as readFileSync7, realpathSync as realpathSync3 } from "node:fs";
-import { isAbsolute as isAbsolute3, join as join9, relative as relative3, resolve as resolve4 } from "node:path";
+import { isAbsolute as isAbsolute3, join as join9, relative as relative4, resolve as resolve5 } from "node:path";
 function real2(p) {
   try {
     return realpathSync3(p);
   } catch {
-    return resolve4(p);
+    return resolve5(p);
   }
 }
 function insideRepo(root, file) {
-  let rel = relative3(real2(root), real2(file));
+  let rel = relative4(real2(root), real2(file));
   if (process.platform === "win32" && /^[a-z]:/i.test(rel))
     return null;
   if (rel === "" || rel.startsWith("..") || isAbsolute3(rel))
@@ -1492,6 +1560,8 @@ var MAX_PARENTS = 16;
 var SEP = "\0";
 var FULL_SHA = /^[0-9a-f]{40,64}$/;
 var SHORT_SHA = /^[0-9a-f]{4,64}$/;
+var UnreadHistory = class extends Error {
+};
 var git2 = (root, args, maxBuffer, timeout) => git(root, args, { maxBuffer, timeout });
 function note2(severity, label) {
   return { category: "history", severity, file: "history", line: null, label, entry: null };
@@ -1763,10 +1833,10 @@ function scanHistory(root, entries, options = {}) {
     shallow = git2(root, ["rev-parse", "--is-shallow-repository"], maxBuffer).trim() === "true";
     shas = git2(root, ["rev-list", "--all", "--reflog"], maxBuffer).split(/\r?\n/).filter((s) => s !== "");
   } catch {
-    return [note2("info", "history incomplete")];
+    throw new UnreadHistory();
   }
   if (shas.some((s) => !FULL_SHA.test(s)))
-    return [note2("info", "history incomplete")];
+    throw new UnreadHistory();
   if (shas.length === 0)
     return [note2("info", "no commits")];
   const out = [];
@@ -1848,6 +1918,7 @@ function scanHistory(root, entries, options = {}) {
     incomplete = true;
   }
   let timedOut = false;
+  let commitsRead = 0;
   const scanBatch = (list) => {
     let text;
     try {
@@ -1880,6 +1951,7 @@ function scanHistory(root, entries, options = {}) {
       if (!scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out, stored))
         incomplete = true;
     }
+    commitsRead += seen - bad;
     return bad + Math.max(0, list.length - seen);
   };
   for (let at = 0; at < shas.length; at += batchSize) {
@@ -1904,6 +1976,8 @@ function scanHistory(root, entries, options = {}) {
     if (timedOut)
       break;
   }
+  if (commitsRead === 0)
+    throw new UnreadHistory();
   if (!timedOut && !scanStored(root, stored, entries, out, maxBuffer))
     incomplete = true;
   const seenKeys = /* @__PURE__ */ new Set();
@@ -1925,6 +1999,9 @@ function scanHistory(root, entries, options = {}) {
 }
 
 // dist/scan/reachability.js
+import { mkdtempSync as mkdtempSync3, rmSync as rmSync3 } from "node:fs";
+import { tmpdir as tmpdir3 } from "node:os";
+import { dirname as dirname3, join as join10, resolve as resolve6 } from "node:path";
 var REMOTE_TIMEOUT_MS = 2e4;
 var REMOTE_PROTOCOLS = ["file", "http", "https", "ssh"];
 function finding(severity, file, label) {
@@ -1975,6 +2052,30 @@ function userSshCommand(root) {
     }
   }
   return "";
+}
+function remoteUrl(root, remote) {
+  const url = lines(git(root, ["config", "--get-all", `remote.${remote}.url`]))[0];
+  if (url === void 0)
+    return null;
+  const isFolder = !/^[^/]*:/.test(url) || process.platform === "win32" && /^[a-z]:/i.test(url);
+  return isFolder ? resolve6(root, url) : url;
+}
+function listRemotes(root, urls, env) {
+  const empty = mkdtempSync3(join10(tmpdir3(), "lg-remote-"));
+  try {
+    const outside = { ...env, GIT_CEILING_DIRECTORIES: dirname3(empty), GIT_DIR: void 0, GIT_WORK_TREE: void 0, GIT_COMMON_DIR: void 0, GIT_INDEX_FILE: void 0, GIT_OBJECT_DIRECTORY: void 0, GIT_PREFIX: void 0 };
+    return urls.map((url) => {
+      if (url === null)
+        return null;
+      try {
+        return git(root, ["ls-remote", "--upload-pack=git-upload-pack", "--refs", "--", url], { cwd: empty, env: outside, timeout: REMOTE_TIMEOUT_MS });
+      } catch {
+        return null;
+      }
+    });
+  } finally {
+    rmSync3(empty, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
 }
 function checkReachability(root, options = {}) {
   const out = [];
@@ -2037,24 +2138,23 @@ function checkReachability(root, options = {}) {
   const allowed = process.env.GIT_ALLOW_PROTOCOL?.split(":");
   const protocols = REMOTE_PROTOCOLS.filter((p) => allowed?.includes(p) ?? true).join(":") || "none";
   const env = { ...remoteEnv(userSshCommand(root), process.env.GIT_SSH ?? ""), GIT_ALLOW_PROTOCOL: protocols };
+  const urls = remotes.map((remote) => {
+    try {
+      return remoteUrl(root, remote);
+    } catch {
+      return null;
+    }
+  });
   let unchecked = false;
   let n = 0;
-  for (const remote of remotes) {
-    try {
-      const listing = git(
-        root,
-        // The repository's own `remote.<name>.uploadpack` would be a program to run, on this computer for a remote that is a folder.
-        ["ls-remote", "--upload-pack=git-upload-pack", "--refs", "--", remote],
-        { env, timeout: REMOTE_TIMEOUT_MS }
-      );
-      for (const l of lines(listing)) {
-        const ref = l.split("	")[1] ?? "";
-        if (ref.startsWith("refs/pull/") || ref.startsWith("refs/merge-requests/")) {
-          out.push(finding("block", `remote ref #${++n}`, "recommend a fresh repository"));
-        }
-      }
-    } catch {
+  for (const listing of listRemotes(root, urls, env)) {
+    if (listing === null)
       unchecked = true;
+    for (const l of lines(listing ?? "")) {
+      const ref = l.split("	")[1] ?? "";
+      if (ref.startsWith("refs/pull/") || ref.startsWith("refs/merge-requests/")) {
+        out.push(finding("block", `remote ref #${++n}`, "recommend a fresh repository"));
+      }
     }
   }
   if (unchecked)
@@ -2252,6 +2352,7 @@ var FAIL_RUN = "launch-guard: the scan could not be completed.\n";
 var FAIL_GIT = "launch-guard: git was not found on this computer, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). Install git and run it again. `--pack` does not need git.\n";
 var FAIL_OWNER = "launch-guard: git refuses to read this repository because another user owns it, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). If you trust it, add its folder to git's `safe.directory` setting (`git config --global --add safe.directory <folder>`) and run it again.\n";
 var FAIL_REPO = "launch-guard: this folder has its own .git, but git cannot read it as a repository, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). `git status` in that folder shows why.\n";
+var FAIL_HISTORY = "launch-guard: none of the history could be read, so there is no report (exit code 2, not a pass). Stored commits are missing or damaged, git did not answer in time, or this is a partial clone without the old files. `git fsck` shows damage; for a partial clone, scan a full clone.\n";
 var FAIL_EXISTS = "launch-guard: that file already exists, so it was left unchanged.\n";
 var FAIL_IN_REPO = "launch-guard: the private list must live outside any git repository; choose another location.\n";
 var FAIL_INIT = "launch-guard: the template could not be written.\n";
@@ -2361,18 +2462,18 @@ function parseArgs(argv) {
   return { help: false, hook: false, init, path: path ?? ".", list, offline, json, pack, failOn: failOn ?? "block", explain };
 }
 function insideGitRepo(p) {
-  let dir = dirname2(resolve5(p));
+  let dir = dirname4(resolve7(p));
   for (; ; ) {
-    if (existsSync5(join10(dir, ".git")))
+    if (existsSync5(join11(dir, ".git")))
       return true;
-    const up = dirname2(dir);
+    const up = dirname4(dir);
     if (up === dir)
       return false;
     dir = up;
   }
 }
 function initList(target, io) {
-  const file = resolve5(target);
+  const file = resolve7(target);
   if (existsSync5(file)) {
     io.err(FAIL_EXISTS);
     return 2;
@@ -2382,7 +2483,7 @@ function initList(target, io) {
     return 2;
   }
   try {
-    mkdirSync4(dirname2(file), { recursive: true });
+    mkdirSync4(dirname4(file), { recursive: true });
     writeFileSync3(file, TEMPLATE, { flag: "wx" });
   } catch {
     io.err(FAIL_INIT);
@@ -2400,13 +2501,13 @@ function initList(target, io) {
   return 0;
 }
 function isRepoRoot(root) {
-  const failed = existsSync5(join10(root, ".git")) ? "unreadable" : false;
+  const failed = existsSync5(join11(root, ".git")) ? "unreadable" : false;
   try {
     const top = git(root, ["rev-parse", "--show-toplevel"], { keepErrors: true }).trim();
     if (top === "")
       return failed;
     const norm = (p) => {
-      const r = resolve5(realpathSync4.native(p));
+      const r = resolve7(realpathSync4.native(p));
       return process.platform === "win32" ? r.toLowerCase() : r;
     };
     return norm(top) === norm(root) || failed;
@@ -2488,7 +2589,7 @@ async function run(argv, io, scanners) {
   }
   if (args.init !== void 0)
     return initList(args.init ?? defaultDenyListPath(), io);
-  const root = resolve5(args.path);
+  const root = resolve7(args.path);
   if (!isReadableDir(root)) {
     io.err(FAIL_PATH);
     return 2;
@@ -2497,7 +2598,7 @@ async function run(argv, io, scanners) {
   let entries = [];
   let listFile;
   const explicit = args.list !== null;
-  const file = explicit ? resolve5(args.list) : defaultDenyListPath();
+  const file = explicit ? resolve7(args.list) : defaultDenyListPath();
   if (explicit || existsSync5(file)) {
     const loaded = loadDenyList(file);
     if (loaded.problem !== null) {
@@ -2537,7 +2638,14 @@ async function run(argv, io, scanners) {
     if (entries.length > 0)
       findings.push(...scanners.terms(root, entries, listFile, files));
     if (isRoot) {
-      findings.push(...scanners.history(root, entries));
+      try {
+        findings.push(...scanners.history(root, entries));
+      } catch (err) {
+        if (!(err instanceof UnreadHistory))
+          throw err;
+        io.err(FAIL_HISTORY);
+        return 2;
+      }
       findings.push(...scanners.reachability(root, args.offline));
     } else {
       findings.push(note3("warn", "not a repository root", "repository"));

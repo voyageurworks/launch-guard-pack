@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "./cli.js";
 import { listRepoFiles } from "./files.js";
 import { makeDir, makeRepo } from "./testRepos.js";
-import { scanHistory } from "./scan/history.js";
+import { scanHistory, UnreadHistory } from "./scan/history.js";
 import { checkReachability } from "./scan/reachability.js";
 
 // Every production git call must carry a timeout, and a timed-out call must end in the tool's visible fallback.
@@ -66,13 +66,13 @@ describe("every git call is bounded", () => {
 });
 
 describe("a timed-out git call fails visibly", () => {
-  it("history: every call hanging gives the history incomplete note", () => {
+  it("history: every call hanging, or only every patch read, is an error, because nothing of the history was read", () => {
     const repo = repoWithCommit();
     try {
       hangWhen(() => true);
-      expect(scanHistory(repo.root, [])).toEqual([
-        { category: "history", severity: "info", file: "history", line: null, label: "history incomplete", entry: null },
-      ]);
+      expect(() => scanHistory(repo.root, [])).toThrow(UnreadHistory);
+      hangWhen((a) => a.includes("--no-walk"));
+      expect(() => scanHistory(repo.root, [])).toThrow(UnreadHistory);
     } finally {
       repo.cleanup();
     }
@@ -81,14 +81,17 @@ describe("a timed-out git call fails visibly", () => {
   it("history: a hung patch read is noted, stops promptly and prints nothing from the error", () => {
     const repo = repoWithCommit();
     repo.commit("two", { "b.txt": "y\n" });
+    repo.commit("three", { "c.txt": "z\n" });
     try {
-      hangWhen((a) => a.includes("log"));
+      // The newest commit is read, then git hangs.
+      let reads = 0;
+      hangWhen((a) => a.includes("log") && ++reads > 1);
       exec.mockClear();
       const found = scanHistory(repo.root, [], { batch: 1 });
       expect(found.some((f) => f.label === "history incomplete" && f.severity === "info")).toBe(true);
       expect(JSON.stringify(found)).not.toContain(SENTINEL);
-      // The first hung batch ends the patch phase: no per-commit retries of a git that is not answering.
-      expect(calls().filter((c) => c.args.includes("log") && c.args.includes("--no-walk"))).toHaveLength(1);
+      // The hung batch ends the patch phase: no per-commit retries of a git that is not answering.
+      expect(calls().filter((c) => c.args.includes("log") && c.args.includes("--no-walk"))).toHaveLength(2);
     } finally {
       repo.cleanup();
     }

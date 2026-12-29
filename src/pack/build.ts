@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
+import type { SpawnSyncOptions } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { safeEnv } from "../git.js";
 
 export const NPM_PACK_TIMEOUT_MS = 120_000;
@@ -30,6 +31,52 @@ function readManifest(cwd: string): Manifest | null {
 function definesPackScripts(manifest: Manifest): boolean {
   const scripts = manifest.scripts;
   return typeof scripts === "object" && scripts !== null && PACK_SCRIPTS.some((k) => k in (scripts as Manifest));
+}
+
+/**
+ * True when npm's `workspaces` patterns name the folder `path` (relative, with `/`). Only plain names, `*` and `**` are understood; any other
+ * pattern counts as no match, so a file is at worst reported that npm would leave out, never the other way round.
+ */
+function namedByWorkspaces(workspaces: unknown, path: string): boolean {
+  const patterns: unknown = Array.isArray(workspaces) ? workspaces : (workspaces as Manifest | null | undefined)?.packages;
+  if (!Array.isArray(patterns) || path.split("/").some((part) => part.startsWith(".") || part === "node_modules")) return false;
+  let named = false;
+  for (const given of patterns) {
+    if (typeof given !== "string") continue;
+    const pattern = given.replace(/^!/, "").replace(/^(?:\.?\/)+/, "").replace(/\/+$/, "");
+    if (!/^[\w@.*/-]+$/.test(pattern)) {
+      if (given.startsWith("!")) return false;
+      continue;
+    }
+    const source = pattern
+      .split("/")
+      .map((part) => (part === "**" ? "(?:[^/]+/)*" : `${part.replace(/[.-]/g, "\\$&").replace(/\*+/g, "[^/]*")}/`))
+      .join("");
+    if (new RegExp(`^${source}$`).test(`${path}/`)) named = !given.startsWith("!");
+  }
+  return named;
+}
+
+/** The monorepo folder above `project` whose package.json lists it as a workspace, or null. */
+export function workspaceRoot(project: string): string | null {
+  for (let dir = dirname(resolve(project)); ; dir = dirname(dir)) {
+    if (namedByWorkspaces(readManifest(dir)?.workspaces, relative(dir, resolve(project)).split(sep).join("/"))) return dir;
+    if (dir === dirname(dir)) return null;
+  }
+}
+
+const IGNORE_FILES = [".npmignore", ".gitignore"];
+
+/** The folders from a monorepo's top down to the one that holds `project`, when any of them has ignore files; npm applies those too. */
+function ignoreFolders(project: string): string[] {
+  const root = workspaceRoot(project);
+  if (root === null) return [];
+  const folders: string[] = [];
+  for (let dir = dirname(resolve(project)); ; dir = dirname(dir)) {
+    folders.unshift(dir);
+    if (dir === root) break;
+  }
+  return folders.some((dir) => IGNORE_FILES.some((name) => existsSync(join(dir, name)))) ? folders : [];
 }
 
 /**
@@ -75,9 +122,11 @@ function copySanitized(src: string, dst: string, manifest: Manifest): boolean {
 
 /**
  * Runs `npm pack` for the project in `cwd` and writes the tarball into `destDir`, which must already exist.
- * Lifecycle scripts never run (`--ignore-scripts`), nothing is published, and the tool's own output is discarded
- * so no text from the project or from npm reaches the report. Returns the tarball path, or null when npm is
- * missing, fails, times out or produced anything other than exactly one .tgz.
+ *
+ * npm starts in an empty folder and is given the project's path. Started in the project, it would read the project's `.npmrc`, look at its
+ * workspaces and let its `packageManager` field choose the npm that runs; each of those can run the project's code, `--ignore-scripts` or
+ * not. Nothing is published, npm stays offline, and its output is discarded so no text from the project or from npm reaches the report.
+ * Returns the tarball path, or null when npm is missing, fails, times out or produced anything other than exactly one .tgz.
  */
 export function runNpmPack(cwd: string, destDir: string, timeoutMs: number = NPM_PACK_TIMEOUT_MS): string | null {
   try {
@@ -89,58 +138,78 @@ export function runNpmPack(cwd: string, destDir: string, timeoutMs: number = NPM
   }
   const manifest = readManifest(cwd);
   if (manifest === null) return null;
-  let copy: string | null = null;
+  let work: string | null = null;
   try {
-    let packCwd = cwd;
-    if (definesPackScripts(manifest)) {
-      copy = mkdtempSync(join(tmpdir(), "lg-packsrc-"));
-      if (!copySanitized(cwd, copy, manifest)) return null;
-      packCwd = copy;
+    work = mkdtempSync(join(tmpdir(), "lg-packsrc-"));
+    const start = join(work, "empty");
+    mkdirSync(start);
+    const above = ignoreFolders(cwd);
+    // npm 9 on Windows reads # and % in a path as in a web address and could pack another folder, so such a project is copied too.
+    if (above.length === 0 && !definesPackScripts(manifest) && !/[#%]/.test(resolve(cwd))) {
+      writeFileSync(join(start, "package.json"), "{}\n");
+      return spawnPack(start, resolve(cwd), destDir, timeoutMs, cwd);
     }
-    return spawnPack(packCwd, destDir, timeoutMs, cwd);
+    // A copy without pack-time scripts. For a package inside a monorepo it lies as deep under `start` as the original under the
+    // monorepo's top, with the same ignore files on the way and that one workspace, so npm leaves out the same files.
+    let folder = start;
+    for (const dir of above) {
+      for (const name of IGNORE_FILES) if (existsSync(join(dir, name))) copyFileSync(join(dir, name), join(folder, name));
+      folder = join(folder, "w");
+      mkdirSync(folder);
+    }
+    const copy = above.length === 0 ? join(work, "copy") : folder;
+    const workspace = relative(start, copy).split(sep).join("/");
+    writeFileSync(join(start, "package.json"), JSON.stringify(above.length === 0 ? {} : { name: "start", private: true, workspaces: [workspace] }));
+    mkdirSync(copy, { recursive: true });
+    if (!copySanitized(cwd, copy, manifest)) return null;
+    return spawnPack(start, above.length === 0 ? copy : null, destDir, timeoutMs, cwd, workspace);
   } catch {
     return null;
   } finally {
-    if (copy !== null) rmSync(copy, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (work !== null) rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
 
-/** Starts npm. Node refuses to spawn .cmd files directly on Windows, so npm goes through the command interpreter there. */
-function npm(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout: number, stdout: "pipe" | "ignore") {
-  const [command, argv] = process.platform === "win32" ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", "npm", ...args]] : ["npm", args];
-  return spawnSync(command, argv, { cwd, env, timeout, encoding: "utf8", stdio: ["ignore", stdout, "ignore"], windowsHide: true });
+/** The environment for npm: nothing an outer `npx` handed over (it can come from the project's `.npmrc`), and no choice by the project for corepack. */
+function npmEnv(project: string): NodeJS.ProcessEnv {
+  const inherited = Object.keys(process.env).filter((key) => /^npm_/i.test(key));
+  return safeEnv(project, {
+    ...Object.fromEntries(inherited.map((key) => [key, undefined])),
+    npm_config_ignore_scripts: "true",
+    npm_config_offline: "true",
+    npm_config_update_notifier: "false",
+    npm_config_audit: "false",
+    npm_config_fund: "false",
+    npm_config_logs_max: "0",
+    COREPACK_ENABLE_PROJECT_SPEC: "0",
+    COREPACK_ENV_FILE: "0",
+    COREPACK_ENABLE_NETWORK: "0",
+  });
 }
 
 /**
- * On Windows `npm.cmd` first asks for npm's global folder and runs the npm it finds there. A `prefix` in the project's `.npmrc` would
- * point that at the project itself, so the answer is fetched from a folder outside the project and handed over in the environment,
- * which npm ranks above a project's `.npmrc`. Null when npm does not answer.
+ * Runs `npm pack --ignore-scripts` in the folder `start` for the package at `path`, or for `start`'s one workspace when `path` is null, and
+ * returns the single tarball path, or null. `project` is the folder that was asked for; no program is taken from it.
  */
-function withGlobalPrefix(env: NodeJS.ProcessEnv, neutral: string, timeout: number): NodeJS.ProcessEnv | null {
-  if (process.platform !== "win32" || Object.keys(env).some((k) => k.toLowerCase() === "npm_config_prefix" && env[k])) return env;
-  const answer = npm(["prefix", "--global"], neutral, env, timeout, "pipe");
-  const prefix = answer.error || answer.status !== 0 ? "" : answer.stdout.trim();
-  return prefix === "" ? null : { ...env, npm_config_prefix: prefix };
-}
-
-/**
- * Runs `npm pack --ignore-scripts` in `cwd` (a folder with no pack-time scripts left) and returns the single tarball path, or null.
- * `project` is the folder that was asked for; no program is taken from it.
- */
-function spawnPack(cwd: string, destDir: string, timeoutMs: number, project: string): string | null {
-  const env = withGlobalPrefix(
-    safeEnv(project, {
-      npm_config_ignore_scripts: "true",
-      npm_config_update_notifier: "false",
-      npm_config_audit: "false",
-      npm_config_fund: "false",
-      npm_config_logs_max: "0",
-    }),
-    destDir,
-    timeoutMs,
-  );
-  if (env === null) return null;
-  const result = npm(["pack", "--ignore-scripts", "--pack-destination", destDir], cwd, env, timeoutMs, "ignore");
+function spawnPack(start: string, path: string | null, destDir: string, timeout: number, project: string, workspace = ""): string | null {
+  const env = npmEnv(project);
+  const which = path === null ? `--workspace=${workspace}` : "--workspaces=false";
+  const options = { cwd: start, timeout, windowsHide: true, stdio: ["ignore", "ignore", "ignore"] } satisfies SpawnSyncOptions;
+  // The trailing dot keeps npm from taking a folder called x.tgz for a tarball.
+  const spec = path === null ? null : join(path, sep) + ".";
+  let result;
+  if (process.platform === "win32") {
+    // Node refuses to start .cmd files directly, so npm goes through the command interpreter. The two paths go in as variables inside
+    // quotes: a folder name can't hold a quote, and cmd.exe does not look inside them for & or % again.
+    const line = `"npm pack ${spec === null ? "" : '"%LG_PACK_PATH%" '}--ignore-scripts ${which} --prefix . --pack-destination "%LG_PACK_OUT%""`;
+    result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/v:off", "/s", "/c", line], {
+      ...options,
+      windowsVerbatimArguments: true,
+      env: { ...env, LG_PACK_PATH: spec ?? "", LG_PACK_OUT: resolve(destDir) },
+    });
+  } else {
+    result = spawnSync("npm", ["pack", ...(spec === null ? [] : [spec]), "--ignore-scripts", which, "--prefix", ".", "--pack-destination", resolve(destDir)], { ...options, env });
+  }
   if (result.error || result.status !== 0) return null;
   try {
     const tarballs = readdirSync(destDir).filter((n) => n.endsWith(".tgz"));

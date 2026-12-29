@@ -19,7 +19,7 @@ Anything that breaks that promise is a security bug, even if it looks small. For
 - the output shows a secret, or any part of one, or text taken from your private list;
 - an error message, stack trace or log line shows a path or file content;
 - the tool writes a file other than the `--init-list` template, changes a repository, or contacts a network other than the read-only `git ls-remote` against your configured remotes;
-- a scanned repository makes the tool run a program: a file in it, or a setting in its `.git/config` or `.npmrc`;
+- a scanned repository makes the tool run a program: a file in it, or a setting in its `.git/config`, `.npmrc`, `package.json` or `.corepack.env`;
 - a crafted file name or file content makes the report print something it should not.
 
 What `npx` does before the tool starts is outside its control: it reads the `.npmrc` and `node_modules` of the folder you start it in. For a repository you do not trust, start it from another folder and give the path.

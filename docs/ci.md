@@ -14,7 +14,7 @@ It skips the personal and restricted checks and says so in an info line. Run tho
 
 Three settings matter:
 
-- **Fetch the full history** (`fetch-depth: 0`). The history check reads every commit; a shallow clone gives an incomplete answer and the report says so.
+- **Fetch the full history** (`fetch-depth: 0`). The history check reads every commit; a shallow clone gives an incomplete answer and the report says so. If none of the history can be read, for example with a `filter:` that leaves the old files out, the scan stops with exit code 2.
 - **The checkout must belong to the user who runs the scan.** In a container job git can refuse a checkout that another user owns; the scan then stops with exit code 2 instead of passing without the history. Add `git config --global --add safe.directory "$GITHUB_WORKSPACE"` as a step before it.
 - **Use `--offline`.** A runner has nothing to gain from the remote check, and the default credentials of a runner are not meant for `git ls-remote` against other remotes.
 
@@ -65,7 +65,7 @@ The repository root holds a composite Action, so the scan step (`npx -y @voyageu
           fail-on: block
 ```
 
-Inputs: `path` (default `.`), `pack` (`true` scans what `npm pack` would upload, default `false`), `fail-on` (`block` or `warn`, default `block`) and `version` (a version range of the npm package, default `0`). The step exits 1 on a finding at or above `fail-on`, and 2 on a bad input or a Node older than 22. `@v0.2.7` is a release tag and cannot be moved; for the strongest pin, use the commit SHA of that release instead. `@main` follows the latest code. The `version` input (default `0`) picks which npm release of the scanner the Action runs; the Action file itself comes from the tag. It is listed in the GitHub Marketplace as [launch-guard](https://github.com/marketplace/actions/launch-guard).
+Inputs: `path` (default `.`), `pack` (`true` scans what `npm pack` would upload, default `false`), `fail-on` (`block` or `warn`, default `block`) and `version` (a version range of the npm package, default `0`). The step exits 1 on a finding at or above `fail-on`, and 2 on a bad input, a Node older than 22, or a repository or history that cannot be read (from 0.2.7). `@v0.2.7` is a release tag and cannot be moved; for the strongest pin, use the commit SHA of that release instead. `@main` follows the latest code. The `version` input (default `0`) picks which npm release of the scanner the Action runs; the Action file itself comes from the tag. It is listed in the GitHub Marketplace as [launch-guard](https://github.com/marketplace/actions/launch-guard).
 
 `launch-guard setup --ci` prints the `npx` job from the start of this page, not the Action line. Prefer to keep the program inside your repository? Copy the `skill/` folder in and replace the last line with `- run: node tools/launch-guard/launch-guard.mjs . --offline` (the path of `launch-guard.mjs` inside your repository).
 

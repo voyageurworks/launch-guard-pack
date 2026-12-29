@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -138,16 +138,146 @@ describe("programs named in the scanned repository's config", () => {
   }, SLOW);
 });
 
+describe("web settings in the scanned repository's config", () => {
+  /** A web server in its own process. It serves one hidden pull-request ref, tries to set a cookie, and writes down what it was sent. */
+  function server() {
+    const dir = makeDir("lg-web-");
+    dir.write(
+      "server.mjs",
+      `import http from "node:http"; import { appendFileSync, writeFileSync } from "node:fs";
+      http.createServer((q, r) => {
+        appendFileSync("log", q.url + " cookie=" + q.headers.cookie + " header=" + q.headers["x-zq"] + "\\n");
+        r.setHeader("Set-Cookie", "a=b; Max-Age=9999"); r.setHeader("Content-Type", "text/plain");
+        r.end("${"1".repeat(40)}\\trefs/heads/main\\n${"2".repeat(40)}\\trefs/pull/1/head\\n");
+      }).listen(0, "127.0.0.1", function () { writeFileSync("port", String(this.address().port)); });
+      setTimeout(() => process.exit(), 100000);`,
+    );
+    const child = spawn(process.execPath, ["server.mjs"], { cwd: dir.root, stdio: "ignore" });
+    const port = join(dir.root, "port");
+    for (let i = 0; i < 200 && !(existsSync(port) && readFileSync(port, "utf8") !== ""); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    const log = join(dir.root, "log");
+    return {
+      url: `http://127.0.0.1:${readFileSync(port, "utf8")}`,
+      log: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
+      cleanup: () => (child.kill(), dir.cleanup()),
+    };
+  }
+  const plainLsRemote = (repo: TestRepo, remote: string) => {
+    try {
+      repo.git("-c", "http.saveCookies=false", "ls-remote", remote);
+    } catch {
+      // only what it did matters
+    }
+  };
+
+  it("cannot overwrite a file with cookies, not with a setting for one address either", () => {
+    const repo = makeRepo();
+    const web = server();
+    try {
+      repo.commit("one", { "a.txt": "x\n" });
+      const victim = join(repo.root, "victim");
+      writeFileSync(victim, "precious\n");
+      repo.git("remote", "add", "origin", `${web.url}/x.git`);
+      repo.git("config", "http.saveCookies", "true");
+      repo.git("config", `http.${web.url}.saveCookies`, "true");
+      repo.git("config", "http.cookieFile", slashes(victim));
+      const found = checkReachability(repo.root);
+      expect(readFileSync(victim, "utf8")).toBe("precious\n");
+      // The check itself still works over http.
+      expect(found.filter((f) => f.label === "recommend a fresh repository")).toHaveLength(1);
+      // Control: git in the repository does overwrite it, even with the setting switched off on the command line.
+      plainLsRemote(repo, "origin");
+      expect(readFileSync(victim, "utf8")).not.toBe("precious\n");
+    } finally {
+      repo.cleanup();
+      web.cleanup();
+    }
+  }, SLOW);
+
+  it("cannot send a file's cookies or a header, use a proxy, or rewrite the address", () => {
+    const repo = makeRepo();
+    const web = server();
+    try {
+      repo.commit("one", { "a.txt": "x\n" });
+      repo.write("jar", "127.0.0.1\tFALSE\t/\tFALSE\t0\tzq\tprivate-value\n");
+      repo.git("remote", "add", "origin", `${web.url}/x.git`);
+      repo.git("remote", "add", "far", "http://zq-far.invalid/x.git");
+      repo.git("remote", "add", "moved", "http://zq-moved.invalid/x.git");
+      repo.git("config", "http.cookieFile", slashes(join(repo.root, "jar")));
+      repo.git("config", "http.extraHeader", "x-zq: sent");
+      repo.git("config", "remote.far.proxy", web.url);
+      repo.git("config", `url.${web.url}/rewritten.insteadOf`, "http://zq-moved.invalid");
+      const found = checkReachability(repo.root);
+      expect(web.log()).toContain("/x.git/info/refs");
+      expect(web.log().split("\n").filter((l) => l !== "" && !/^\/x\.git\/\S* cookie=undefined header=undefined$/.test(l))).toEqual([]);
+      expect(found.some((f) => f.label === "remote not checked")).toBe(true);
+      // Control: each of them works for git in the repository.
+      for (const remote of ["origin", "far", "moved"]) plainLsRemote(repo, remote);
+      expect(web.log()).toContain("cookie=zq=private-value header=sent");
+      expect(web.log()).toContain("zq-far.invalid");
+      expect(web.log()).toContain("/rewritten/x.git");
+    } finally {
+      repo.cleanup();
+      web.cleanup();
+    }
+  }, SLOW);
+
+  it("cannot make git write a trace file", () => {
+    const repo = makeRepo();
+    try {
+      repo.commit("one", { "a.txt": "x\n" });
+      for (const kind of ["normal", "perf", "event"]) repo.git("config", `trace2.${kind}Target`, slashes(join(repo.root, "trace")));
+      scanHistory(repo.root, []);
+      checkReachability(repo.root, { offline: true });
+      expect(existsSync(join(repo.root, "trace"))).toBe(false);
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("a remote given as a relative folder is still checked", () => {
+    const repo = makeRepo();
+    try {
+      repo.commit("one", { "a.txt": "x\n" });
+      repo.git("init", "-q", "--bare", "nested/bare.git");
+      repo.git("push", "-q", "./nested/bare.git", "HEAD:refs/heads/main", "HEAD:refs/pull/1/head");
+      repo.git("remote", "add", "origin", "./nested/bare.git");
+      expect(checkReachability(repo.root).filter((f) => f.label === "recommend a fresh repository")).toHaveLength(1);
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("GIT_DIR, which git sets for a hook, does not bring the repository's config back", () => {
+    const repo = makeRepo();
+    const trap = traps();
+    try {
+      repo.commit("one", { "a.txt": "x\n" });
+      repo.git("remote", "add", "origin", slashes(repo.root));
+      repo.git("config", "remote.origin.uploadpack", trap.command("uploadpack", "git-upload-pack"));
+      repo.git("config", `url.${slashes(repo.root)}/nowhere.insteadOf`, slashes(repo.root));
+      vi.stubEnv("GIT_DIR", join(repo.root, ".git"));
+      expect(checkReachability(repo.root).some((f) => f.label === "remote not checked")).toBe(false);
+      expect(trap.ran()).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      repo.cleanup();
+      trap.cleanup();
+    }
+  }, SLOW);
+});
+
 describe("a partial clone", () => {
   /** A clone without file contents, whose config starts `touch` when git fetches the missing ones. */
   function partial() {
     const source = makeRepo();
     source.commit("one", { "a.txt": "1\n" });
     source.commit("two", { "a.txt": "2\n" });
+    source.commit("three", { "b.txt": "3\n" });
     source.git("config", "uploadpack.allowFilter", "true");
     const dir = makeDir("lg-partial-");
     removeDir(dir.root);
-    execFileSync("git", ["clone", "-q", "--no-checkout", "--filter=blob:none", pathToFileURL(source.root).href, dir.root], { stdio: "ignore" });
+    execFileSync("git", ["clone", "-q", "--filter=blob:none", pathToFileURL(source.root).href, dir.root], { stdio: "ignore" });
     const trap = traps();
     execFileSync("git", ["config", "remote.origin.uploadpack", trap.command("fetched", "git-upload-pack")], { cwd: dir.root });
     return { root: dir.root, trap, cleanup: () => (source.cleanup(), dir.cleanup(), trap.cleanup()) };
@@ -255,6 +385,63 @@ describe("a repository git will not read", () => {
       expect(r.out).toBe("");
       expect(r.err).toContain("git cannot read it");
       expect(r.err).not.toContain("elsewhere");
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  const damage: Array<[string, (repo: TestRepo) => void]> = [
+    ["every stored object is gone", (repo) => removeDir(join(repo.root, ".git", "objects"))],
+    ["a branch holds nonsense", (repo) => writeFileSync(join(repo.root, ".git", repo.git("symbolic-ref", "HEAD").trim()), "nonsense\n")],
+    ["the first commit is gone", (repo) => dropObject(repo, "HEAD~2")],
+    ["no commit's files can be read", (repo) => ["HEAD", "HEAD~1", "HEAD~2"].forEach((c) => dropObject(repo, `${c}^{tree}`))],
+  ];
+  function dropObject(repo: TestRepo, name: string) {
+    const id = repo.git("rev-parse", name).trim();
+    rmSync(join(repo.root, ".git", "objects", id.slice(0, 2), id.slice(2)), { force: true });
+  }
+  function threeCommits() {
+    const repo = makeRepo();
+    for (const n of ["1", "2", "3"]) repo.commit(n, { "a.txt": `${n}\n` });
+    return repo;
+  }
+
+  it.each(damage)("stops with exit code 2 when none of the history could be read: %s", async (_name, break_) => {
+    const repo = threeCommits();
+    try {
+      break_(repo);
+      for (const args of [[], ["--json"]]) {
+        const r = await run(repo.root, args);
+        expect(r.code).toBe(2);
+        expect(r.out).toBe("");
+        expect(r.err).toMatch(/none of the history could be read|git cannot read it/);
+      }
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("a history that was partly read is reported, with the note in text and JSON", async () => {
+    const repo = threeCommits();
+    try {
+      dropObject(repo, "HEAD~2:a.txt");
+      const text = await run(repo.root);
+      expect(text.code).toBe(0);
+      expect(text.out).toContain("history incomplete");
+      const json = JSON.parse((await run(repo.root, ["--json"])).out);
+      expect(json.result).toBe("pass");
+      expect(json.findings.some((f: { label: string }) => f.label === "history incomplete")).toBe(true);
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("a new repository without commits is not an error", async () => {
+    const repo = makeRepo();
+    try {
+      const r = await run(repo.root);
+      expect(r.code).toBe(0);
+      expect(r.out).toContain("no commits");
     } finally {
       repo.cleanup();
     }

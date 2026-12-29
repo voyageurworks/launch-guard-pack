@@ -41,7 +41,8 @@ export function trustedPath(value: string, root: string, home: string = homedir(
   const entries = WINDOWS ? (value.match(/(?:"[^"]*(?:"|$)|[^;])+/g) ?? []) : value.split(delimiter);
   const roots = isInside(home, root) || isInside(real(home), real(root)) ? [] : [resolve(root), real(root)];
   const kept = entries.filter((entry) => {
-    const folder = WINDOWS ? entry.replace(/"/g, "") : entry;
+    // `\\?\C:\x` and `\\.\C:\x` are other ways to write C:\x.
+    const folder = WINDOWS ? entry.replace(/"/g, "").replace(/^[\\/]{2}[?.][\\/](?:UNC(?=[\\/])|(?=[a-z]:))/i, (p) => (/UNC$/i.test(p) ? "\\" : "")) : entry;
     if (WINDOWS ? !/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(folder) : !isAbsolute(folder)) return false;
     if (/[\\/]node_modules[\\/]+\.bin[\\/]*$/i.test(folder)) return false;
     return !roots.some((r) => isInside(resolve(folder), r) || isInside(real(folder), r));
@@ -50,8 +51,8 @@ export function trustedPath(value: string, root: string, home: string = homedir(
   return kept.length === 0 && !WINDOWS ? "/dev/null" : kept.join(delimiter);
 }
 
-/** The environment for any program started while `root` is examined. */
-export function safeEnv(root: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+/** The environment for any program started while `root` is examined. A value of undefined removes the variable. */
+export function safeEnv(root: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   hardenProcess();
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -67,6 +68,7 @@ const SAFE_OPTIONS = [
   "-c", "core.hooksPath=/dev/null",
   "-c", "core.askPass=",
   "-c", "credential.helper=",
+  "-c", "http.saveCookies=false",
   "-c", "log.showSignature=false",
   "-c", "diff.submodule=short",
   "-c", "protocol.ext.allow=never",
@@ -91,8 +93,10 @@ const SAFE_ENV: Record<string, string> = {
 export interface GitOptions {
   maxBuffer?: number;
   timeout?: number;
+  /** Where git starts, when that is not the scanned folder. */
+  cwd?: string;
   /** Added to the environment, for the one call that may use the network. */
-  env?: Record<string, string>;
+  env?: NodeJS.ProcessEnv;
   input?: string;
   /** Keep what git says on its error stream, on the error that is thrown. It is never printed. */
   keepErrors?: boolean;
@@ -101,7 +105,7 @@ export interface GitOptions {
 /** Runs git in `root` and answers with the bytes it printed. Arguments go in as a list, never through a shell. */
 export function gitBytes(root: string, args: string[], options: GitOptions = {}): Buffer {
   return execFileSync("git", [...SAFE_OPTIONS, ...args], {
-    cwd: root,
+    cwd: options.cwd ?? root,
     env: safeEnv(root, { ...SAFE_ENV, ...options.env }),
     maxBuffer: options.maxBuffer ?? 256 * 1024 * 1024,
     timeout: options.timeout ?? GIT_QUICK_TIMEOUT_MS,

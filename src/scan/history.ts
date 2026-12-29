@@ -28,6 +28,9 @@ export interface HistoryOptions {
   batch?: number;
 }
 
+/** None of the history could be read, so there is nothing to report on. Carries no detail, because that could hold private text. */
+export class UnreadHistory extends Error {}
+
 const git = (root: string, args: string[], maxBuffer: number, timeout?: number): string => runGit(root, args, { maxBuffer, timeout });
 
 /** A repo-level finding with no path: the file column holds a fixed word. */
@@ -323,7 +326,8 @@ export function authorEmails(root: string, maxBuffer = MAX_BUFFER): Finding | nu
  * messages, author and committer names and emails, ref names and reflog subjects. A finding holds the short commit
  * id and path (or the words message/author, `ref #n`, `reflog #n`), never author, email, message, ref name or
  * matched text. Git is run with argument arrays only (no shell); errors become a fixed info finding, never the
- * error text. Record markers carry a per-run random nonce so file text cannot forge them.
+ * error text, and `UnreadHistory` is thrown when not one commit could be read. Record markers carry a per-run
+ * random nonce so file text cannot forge them.
  */
 export function scanHistory(root: string, entries: DenyEntry[], options: HistoryOptions = {}): Finding[] {
   const maxBuffer = options.maxBuffer ?? MAX_BUFFER;
@@ -334,9 +338,9 @@ export function scanHistory(root: string, entries: DenyEntry[], options: History
     shallow = git(root, ["rev-parse", "--is-shallow-repository"], maxBuffer).trim() === "true";
     shas = git(root, ["rev-list", "--all", "--reflog"], maxBuffer).split(/\r?\n/).filter((s) => s !== "");
   } catch {
-    return [note("info", "history incomplete")];
+    throw new UnreadHistory();
   }
-  if (shas.some((s) => !FULL_SHA.test(s))) return [note("info", "history incomplete")];
+  if (shas.some((s) => !FULL_SHA.test(s))) throw new UnreadHistory();
   if (shas.length === 0) return [note("info", "no commits")];
 
   const out: Finding[] = [];
@@ -410,6 +414,7 @@ export function scanHistory(root: string, entries: DenyEntry[], options: History
   }
 
   let timedOut = false;
+  let commitsRead = 0;
   /** Reads and scans these commits; returns the number of commits that could not be used (0 when all were). */
   const scanBatch = (list: string[]): number => {
     let text: string;
@@ -437,6 +442,7 @@ export function scanHistory(root: string, entries: DenyEntry[], options: History
       scanText(rest.join(SEP), `${sha}:message`, entries, out);
       if (!scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out, stored)) incomplete = true;
     }
+    commitsRead += seen - bad;
     return bad + Math.max(0, list.length - seen);
   };
 
@@ -462,6 +468,7 @@ export function scanHistory(root: string, entries: DenyEntry[], options: History
     if (timedOut) break;
   }
 
+  if (commitsRead === 0) throw new UnreadHistory();
   // git that does not answer is not asked again.
   if (!timedOut && !scanStored(root, stored, entries, out, maxBuffer)) incomplete = true;
 

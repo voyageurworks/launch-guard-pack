@@ -171,6 +171,7 @@ describe("scanPackageManifest", () => {
 
     it.each([
       ["nothing but a readme beside it", ["README.md"]],
+      ["nothing but the usual texts beside it", ["readme.markdown", "CHANGELOG.md", "LICENSE.md", "SECURITY.md"]],
       ["the source it is built from", ["index.ts", "style.css"]],
       ["another script", ["lib/a.mjs", "style.css"]],
       ["a stylesheet only inside a bundled dependency", ["node_modules/a/a.css"]],
@@ -188,6 +189,7 @@ describe("scanPackageManifest", () => {
       ["a stylesheet package with the main that npm init wrote", { main: "index.js" }, ["dist/x.css"]],
       ["a stylesheet package with another left-over main", { main: "./gulpfile.js" }, ["scss/_x.scss", "dist/x.css"]],
       ["a package of fonts, images or data with a left-over main", { main: "index.js" }, ["a.woff2", "b.svg", "tsconfig.base.json"]],
+      ["a package of Markdown files with a left-over main", { main: "index.js" }, ["README.md", "skills/a/SKILL.md"]],
       ["a package that names its stylesheet", { main: "dist/index.js", style: "dist/x.css" }, ["dist/x.css"]],
       ["a package that only ships types", { types: "dist/a.d.ts", main: "index.js" }, ["dist/a.d.ts"]],
       ["a bin written with a leading slash, which npm accepts", { bin: "/dist/main.js" }, ["dist/main.js"]],

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadDenyList } from "../denylist.js";
 import { makeDir, makeRepo, shallowClone } from "../testRepos.js";
-import { authorEmails, scanHistory } from "./history.js";
+import { authorEmails, scanHistory, UnreadHistory } from "./history.js";
 
 const SLOW = 120_000;
 // Fake keys are built by concatenation so this file holds nothing key-shaped.
@@ -136,10 +136,11 @@ describe("scanHistory", () => {
     }
   }, SLOW);
 
-  it("a folder that is not a git repo reports info, never an error message", () => {
+  it("a folder that is not a git repo is an error without any detail", () => {
     const d = makeDir();
     try {
-      expect(scanHistory(d.root, []).map((f) => [f.severity, f.label])).toEqual([["info", "history incomplete"]]);
+      expect(() => scanHistory(d.root, [])).toThrow(new UnreadHistory());
+      expect(new UnreadHistory().message).toBe("");
     } finally {
       d.cleanup();
     }

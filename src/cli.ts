@@ -12,7 +12,7 @@ import { renderJson, renderReport, exitCode } from "./report.js";
 import type { FailOn } from "./report.js";
 import { skippedNotes } from "./skipped.js";
 import { scanBasics } from "./scan/basics.js";
-import { scanHistory } from "./scan/history.js";
+import { scanHistory, UnreadHistory } from "./scan/history.js";
 import { checkReachability } from "./scan/reachability.js";
 import { scanSecrets } from "./scan/secrets.js";
 import { scanTerms } from "./scan/terms.js";
@@ -101,6 +101,8 @@ const FAIL_GIT = "launch-guard: git was not found on this computer, so the histo
 
 const FAIL_OWNER = "launch-guard: git refuses to read this repository because another user owns it, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). If you trust it, add its folder to git's `safe.directory` setting (`git config --global --add safe.directory <folder>`) and run it again.\n";
 const FAIL_REPO = "launch-guard: this folder has its own .git, but git cannot read it as a repository, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). `git status` in that folder shows why.\n";
+
+const FAIL_HISTORY = "launch-guard: none of the history could be read, so there is no report (exit code 2, not a pass). Stored commits are missing or damaged, git did not answer in time, or this is a partial clone without the old files. `git fsck` shows damage; for a partial clone, scan a full clone.\n";
 
 const FAIL_EXISTS = "launch-guard: that file already exists, so it was left unchanged.\n";
 const FAIL_IN_REPO = "launch-guard: the private list must live outside any git repository; choose another location.\n";
@@ -408,7 +410,13 @@ async function run(argv: string[], io: Io, scanners: Scanners): Promise<0 | 1 | 
     findings.push(...scanners.secrets(root, entries, files));
     if (entries.length > 0) findings.push(...scanners.terms(root, entries, listFile, files));
     if (isRoot) {
-      findings.push(...scanners.history(root, entries));
+      try {
+        findings.push(...scanners.history(root, entries));
+      } catch (err) {
+        if (!(err instanceof UnreadHistory)) throw err;
+        io.err(FAIL_HISTORY);
+        return 2;
+      }
       findings.push(...scanners.reachability(root, args.offline));
     } else {
       // History and reachability would run against a parent repository (or none), so they are skipped and the gap is shown.

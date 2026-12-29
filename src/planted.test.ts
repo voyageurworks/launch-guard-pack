@@ -187,7 +187,8 @@ describe("trustedPath", () => {
   });
 
   it.runIf(windows)("understands quotes, drive-relative folders and letter case as Windows does", () => {
-    const given = '"C:\\a;b\\bin";C:tools;\\tools;%SystemRoot%\\x;"C:\\ZQ\\Repo\\bin";c:\\zq\\REPO;\\\\host\\share\\bin';
-    expect(trustedPath(given, "C:\\zq\\repo")).toBe('"C:\\a;b\\bin";\\\\host\\share\\bin');
+    const given = '"C:\\a;b\\bin";C:tools;\\tools;%SystemRoot%\\x;"C:\\ZQ\\Repo\\bin";c:\\zq\\REPO;\\\\host\\share\\bin;\\\\?\\C:\\zq\\repo\\bin;\\\\.\\C:\\zq\\repo;\\\\?\\C:\\other';
+    expect(trustedPath(given, "C:\\zq\\repo")).toBe('"C:\\a;b\\bin";\\\\host\\share\\bin;\\\\?\\C:\\other');
+    expect(trustedPath("\\\\?\\UNC\\host\\share\\repo\\bin", "\\\\host\\share\\repo")).toBe("");
   });
 });

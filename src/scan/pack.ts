@@ -99,10 +99,12 @@ function shipsFile(root: string, target: string): boolean {
 }
 
 const SCRIPT = /\.(?:[cm]?[jt]sx?|node|wasm|vue|svelte|coffee)$/i;
-const ASSET = /\.(?:css|scss|sass|less|styl|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico|json)$/i;
+const ASSET = /\.(?:css|scss|sass|less|styl|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico|json|mdx?|markdown)$/i;
+/** Texts that nearly every package ships, so they say nothing about how it is used. */
+const USUAL_TEXT = /^(?:readme|changelog|changes|history|licen[cs]e|copying|notice|security|contributing|code_of_conduct|authors)\b[^/]*$/i;
 
 /**
- * True for a package that is used by the path of a file, such as stylesheets, fonts or shared settings, with a `main` left over from
+ * True for a package that is used by the path of a file, such as stylesheets, fonts, texts or shared settings, with a `main` left over from
  * `npm init`: it names its stylesheet, or `main` is in the top folder (a build writes into a folder), the `files` list does not ask for it,
  * and files of that kind ship without any script.
  */
@@ -113,7 +115,7 @@ function worksWithoutMain(root: string, manifest: Manifest, main: string): boole
   if (Array.isArray(manifest.files) && manifest.files.some((f) => typeof f === "string" && posix.join("/", f) === `/${name}`)) return false;
   const shipped = readdirSync(root, { recursive: true, encoding: "utf8" })
     .map((p) => p.replace(/\\/g, "/"))
-    .filter((p) => p !== "package.json" && !p.split("/").includes("node_modules"));
+    .filter((p) => p !== "package.json" && !USUAL_TEXT.test(p) && !p.split("/").includes("node_modules"));
   return shipped.some((p) => ASSET.test(p)) && !shipped.some((p) => SCRIPT.test(p));
 }
 

@@ -2,22 +2,31 @@
 
 ## 0.2.7 - 2026-12-29
 
+**Before you update: a run that used to pass can now stop with exit code 2.** Exit code 2 means "no report", never "pass". It is new in these cases:
+
+- git refuses to read the repository, for example because another user owns it. This can show up in container jobs; [docs/ci.md](docs/ci.md) has the one line to add. It used to say "not a repository root" and pass.
+- None of the history could be read: stored commits are missing or damaged, a branch is broken, git did not answer in time, or it is a partial clone without the old files. It used to say "history incomplete" and pass. A history that was partly read still says "history incomplete" and can pass.
+
+**If you use the GitHub Action** with its default `version` (`0`), your next run uses 0.2.7 without any change on your side, also when your workflow names an older Action tag. The same goes for `npx` without a version. The numbers 0 and 1 mean what they did.
+
 **Security fix: a scanned repository could run a program on your computer.** This affects 0.2.6 and earlier. If you scan repositories that other people wrote, update.
 
 - **On Windows**, a `git.exe` or `npm.cmd` in the scanned folder ran instead of your own, because Windows looks in the current folder first. The tool now switches that off before it starts anything.
 - **On every system**, a `git` in the repository's `node_modules/.bin` ran when you started the tool there with `npx`, which puts that folder first on the PATH. Folders inside the scanned repository, `node_modules/.bin` folders, and empty or relative PATH entries are no longer used to find `git`, `npm` or `ssh`.
 - **Settings in the repository's own `.git/config`** could name a program that ran during the scan: a merge driver, a diff program inside a submodule, `core.gitProxy`, or `remote.<name>.uploadpack`. In a partial clone, git also fetched missing files, even with `--offline`. All git calls now share one list of safe settings, never fetch, and never use those programs. With `--pack` on Windows, a `prefix` in the project's `.npmrc` could do the same; that is closed too.
+- **`--pack` with npm 10 or older** (npm 10 comes with Node 22): a `.npmrc` with `workspaces=true` made npm run the `prepare` script of a workspace, in spite of `--ignore-scripts`. And where npm is started through corepack, a `packageManager` field or a `.corepack.env` file chose which npm ran. npm now starts in an empty folder and only gets the path of the project, so it reads neither. It also stays offline.
+- **The remote check could overwrite a file.** `http.saveCookies` and `http.cookieFile` in `.git/config` made `git ls-remote` write cookies over any file you can write. Other settings there could send a file's cookies or an extra header, or lead the check to another server. The check now runs outside the repository and takes only the remote's address from it.
 
 **A scan that could not read the history no longer passes without a word.**
 
-- **Exit code 2 when git will not read the repository**, for example because another user owns it. It used to say "not a repository root" and pass. This can show up in container jobs; [docs/ci.md](docs/ci.md) has the one line to add. It is also exit code 2 when git does not answer in time or the `.git` folder is damaged.
+- Exit code 2 when nothing of it could be read, as described at the top.
 - **Secrets in these places in the history are now found:** text in UTF-16 (Windows PowerShell 5.1 writes it), merges of three or more parents, commits hidden by a graft or by `git replace`, and files that only a ref points at. What cannot be read gives "history incomplete", in the text report and in `--json`. The merge check no longer needs git 2.36.
-- A remote over `git://` or through a helper program is now "remote not checked".
+- A remote over `git://` or through a helper program is now "remote not checked". So is one that only works with a proxy, certificate, ssh command or rewritten address set in the repository's own config; the same setting in your global git config still works.
 
 **Also new**
 
 - **New line in the report: `author email in commits`** (info, so it never fails a run). It says how many email addresses, in how many commits, are not no-reply or example addresses, for example `2 addresses in 9 commits`. `Co-authored-by` and `Signed-off-by` lines count too: GitHub adds them to squash merges by itself. Every address on such a line counts; the addresses of people who made a tag do not. It needs no private list, so it also works in CI, and it never prints an address.
-- **`--pack` warns when the program itself would not ship:** `program file missing from package` means a file that `bin` or `main` names is not in the package, usually because the build did not run first. A left-over `main` in a package that works without it, such as one with only stylesheets, gives no warning. It is a warning, so a run with `--fail-on warn` can now fail where 0.2.6 passed. Found on one of our own packages, which would have published three files and no program.
+- **`--pack` warns when the program itself would not ship:** `program file missing from package` means a file that `bin` or `main` names is not in the package, usually because the build did not run first. A left-over `main` in a package that works without it, such as one with only stylesheets or Markdown files, gives no warning. It is a warning, so a run with `--fail-on warn` can now fail where 0.2.6 passed. Found on one of our own packages, which would have published three files and no program.
 - New guide: [your email address or name is in public commits](docs/remove-an-email-from-public-history.md), with the steps that work and what stays reachable on GitHub.
 - **`--explain "secret in history"` now answers.** It said "see the note on history below" with nothing below it, in the README too. Five other explanations also pointed at text you could not see there. `--print-hook` now names the line to use if you run the tool with `npx`.
 - **`launch-guard --version`** (or `-v`) prints the version. It used to answer "unrecognised or incomplete arguments".
