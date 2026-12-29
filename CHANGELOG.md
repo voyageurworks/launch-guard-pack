@@ -1,9 +1,23 @@
 # Changelog
 
-## 0.2.7 - 2026-12-28
+## 0.2.7 - 2026-12-29
 
-- **New line in the report: `author email in commits`** (info, so it never fails a run). It says how many email addresses, in how many commits, are not no-reply or example addresses, for example `2 addresses in 9 commits`. `Co-authored-by` and `Signed-off-by` lines count too: GitHub adds them to squash merges by itself. It needs no private list, so it also works in CI, and it never prints an address.
-- **`--pack` warns when the program itself would not ship:** `program file missing from package` means the file that `bin` or `main` names is not in the package, usually because the build did not run first. Found on one of our own packages, which would have published three files and no program.
+**Security fix: a scanned repository could run a program on your computer.** This affects 0.2.6 and earlier. If you scan repositories that other people wrote, update.
+
+- **On Windows**, a `git.exe` or `npm.cmd` in the scanned folder ran instead of your own, because Windows looks in the current folder first. The tool now switches that off before it starts anything.
+- **On every system**, a `git` in the repository's `node_modules/.bin` ran when you started the tool there with `npx`, which puts that folder first on the PATH. Folders inside the scanned repository, `node_modules/.bin` folders, and empty or relative PATH entries are no longer used to find `git`, `npm` or `ssh`.
+- **Settings in the repository's own `.git/config`** could name a program that ran during the scan: a merge driver, a diff program inside a submodule, `core.gitProxy`, or `remote.<name>.uploadpack`. In a partial clone, git also fetched missing files, even with `--offline`. All git calls now share one list of safe settings, never fetch, and never use those programs. With `--pack` on Windows, a `prefix` in the project's `.npmrc` could do the same; that is closed too.
+
+**A scan that could not read the history no longer passes without a word.**
+
+- **Exit code 2 when git will not read the repository**, for example because another user owns it. It used to say "not a repository root" and pass. This can show up in container jobs; [docs/ci.md](docs/ci.md) has the one line to add. It is also exit code 2 when git does not answer in time or the `.git` folder is damaged.
+- **Secrets in these places in the history are now found:** text in UTF-16 (Windows PowerShell 5.1 writes it), merges of three or more parents, commits hidden by a graft or by `git replace`, and files that only a ref points at. What cannot be read gives "history incomplete", in the text report and in `--json`. The merge check no longer needs git 2.36.
+- A remote over `git://` or through a helper program is now "remote not checked".
+
+**Also new**
+
+- **New line in the report: `author email in commits`** (info, so it never fails a run). It says how many email addresses, in how many commits, are not no-reply or example addresses, for example `2 addresses in 9 commits`. `Co-authored-by` and `Signed-off-by` lines count too: GitHub adds them to squash merges by itself. Every address on such a line counts; the addresses of people who made a tag do not. It needs no private list, so it also works in CI, and it never prints an address.
+- **`--pack` warns when the program itself would not ship:** `program file missing from package` means a file that `bin` or `main` names is not in the package, usually because the build did not run first. A left-over `main` in a package that works without it, such as one with only stylesheets, gives no warning. It is a warning, so a run with `--fail-on warn` can now fail where 0.2.6 passed. Found on one of our own packages, which would have published three files and no program.
 - New guide: [your email address or name is in public commits](docs/remove-an-email-from-public-history.md), with the steps that work and what stays reachable on GitHub.
 - **`--explain "secret in history"` now answers.** It said "see the note on history below" with nothing below it, in the README too. Five other explanations also pointed at text you could not see there. `--print-hook` now names the line to use if you run the tool with `npx`.
 - **`launch-guard --version`** (or `-v`) prints the version. It used to answer "unrecognised or incomplete arguments".

@@ -12,9 +12,10 @@ A CI runner has no private list (that file lives only on your own machine, on pu
 
 It skips the personal and restricted checks and says so in an info line. Run those on your own machine before you go public.
 
-Two settings matter:
+Three settings matter:
 
 - **Fetch the full history** (`fetch-depth: 0`). The history check reads every commit; a shallow clone gives an incomplete answer and the report says so.
+- **The checkout must belong to the user who runs the scan.** In a container job git can refuse a checkout that another user owns; the scan then stops with exit code 2 instead of passing without the history. Add `git config --global --add safe.directory "$GITHUB_WORKSPACE"` as a step before it.
 - **Use `--offline`.** A runner has nothing to gain from the remote check, and the default credentials of a runner are not meant for `git ls-remote` against other remotes.
 
 ## GitHub Actions

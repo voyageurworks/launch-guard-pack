@@ -34,6 +34,8 @@ runs:
         LG_PACK: ${{ inputs.pack }}
         LG_FAIL_ON: ${{ inputs.fail-on }}
         LG_VERSION: ${{ inputs.version }}
+        # On Windows, never start a program from the checked-out folder just because it has the right name.
+        NoDefaultCurrentDirectoryInExePath: "1"
       run: |
         set -euo pipefail
         major="$(node -p "process.versions.node.split('.')[0]")"

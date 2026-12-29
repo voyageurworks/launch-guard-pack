@@ -30,6 +30,10 @@ describe("action.yml", () => {
     }
   });
 
+  it("does not let Windows start a program from the checked-out folder", () => {
+    expect(action.split("run: |")[0]).toMatch(/^\s+NoDefaultCurrentDirectoryInExePath: "1"$/m);
+  });
+
   it("refuses values it does not understand", () => {
     expect(action).toContain("fail-on must be block or warn");
     expect(action).toContain("pack must be true or false");

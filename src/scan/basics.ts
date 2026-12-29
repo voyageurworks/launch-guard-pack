@@ -1,12 +1,11 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { GIT_QUICK_TIMEOUT_MS } from "../gitTimeouts.js";
 import { join } from "node:path";
 import { downgrade, isAllowed } from "../allow.js";
 import { displayPath } from "../denylist.js";
 import type { DenyEntry } from "../denylist.js";
 import { isEnvFile, listRepoFiles } from "../files.js";
 import type { RepoFile } from "../files.js";
+import { git } from "../git.js";
 import type { Finding, Label } from "../types.js";
 
 const AI_NAMES = new Set(["claude.md", "agents.md", "gemini.md", ".cursorrules"]);
@@ -57,13 +56,7 @@ function hasProfilePath(line: string): boolean {
  */
 function hasNestedRepo(root: string): boolean {
   try {
-    const untracked = execFileSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--exclude-standard"], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 256 * 1024 * 1024,
-      timeout: GIT_QUICK_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    const untracked = git(root, ["ls-files", "-z", "--others", "--exclude-standard"]);
     return untracked
       .split("\0")
       .some((p) => p.endsWith("/") && existsSync(join(root, p, ".git")));
@@ -75,13 +68,7 @@ function hasNestedRepo(root: string): boolean {
 /** True when the index holds a gitlink (mode 160000), which is how git records a submodule. */
 function hasGitlink(root: string): boolean {
   try {
-    const index = execFileSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-s"], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: GIT_QUICK_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    const index = git(root, ["ls-files", "-s"]);
     return index.split(/\r?\n/).some((l) => l.startsWith("160000 "));
   } catch {
     return false;

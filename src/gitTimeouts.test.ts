@@ -167,7 +167,7 @@ describe("a timed-out git call fails visibly", () => {
     }
   }, SLOW);
 
-  it("repo-root check: a hung rev-parse gives the not-a-repository-root warning", async () => {
+  it("repo-root check: a hung rev-parse stops with exit code 2, never a pass without the history", async () => {
     const repo = repoWithCommit();
     const home = makeDir("lg-home-");
     vi.stubEnv("HOME", home.root);
@@ -178,8 +178,8 @@ describe("a timed-out git call fails visibly", () => {
       const err: string[] = [];
       const code = await main([repo.root, "--offline"], { out: (s) => void out.push(s), err: (s) => void err.push(s) });
       const text = out.join("") + err.join("");
-      expect(code).not.toBe(2);
-      expect(text).toContain("not a repository root");
+      expect(code).toBe(2);
+      expect(text).toContain("git cannot read it");
       expect(text).not.toContain(SENTINEL);
       expect(text).not.toContain(repo.root);
     } finally {

@@ -1,20 +1,10 @@
-import { execFileSync } from "node:child_process";
-import { GIT_HEAVY_TIMEOUT_MS, GIT_QUICK_TIMEOUT_MS, isTimeout } from "../gitTimeouts.js";
+import { git } from "../git.js";
+import { GIT_HEAVY_TIMEOUT_MS, isTimeout } from "../gitTimeouts.js";
 import type { Finding, Label, Severity } from "../types.js";
 
-const MAX_BUFFER = 64 * 1024 * 1024;
 const REMOTE_TIMEOUT_MS = 20_000;
-
-function git(root: string, args: string[], env?: Record<string, string>, timeout: number = GIT_QUICK_TIMEOUT_MS): string {
-  return execFileSync("git", ["-c", "core.quotePath=false", "-c", "core.fsmonitor=false", ...args], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: MAX_BUFFER,
-    stdio: ["ignore", "pipe", "ignore"],
-    ...(env ? { env: { ...process.env, ...env } } : {}),
-    timeout,
-  });
-}
+/** Without `ext` and other helper programs, and without `git`, whose proxy program (`core.gitProxy`) a repository can set. */
+const REMOTE_PROTOCOLS = ["file", "http", "https", "ssh"];
 
 function finding(severity: Severity, file: string, label: Label): Finding {
   return { category: "reachability", severity, file, line: null, label, entry: null };
@@ -129,7 +119,7 @@ export function checkReachability(root: string, options: { offline?: boolean } =
   });
 
   try {
-    const fsck = lines(git(root, ["fsck", "--unreachable", "--no-reflogs", "--no-progress"], undefined, GIT_HEAVY_TIMEOUT_MS));
+    const fsck = lines(git(root, ["fsck", "--unreachable", "--no-reflogs", "--no-progress"], { timeout: GIT_HEAVY_TIMEOUT_MS }));
     let n = 0;
     for (const line of fsck) {
       const type = line.split(" ")[1];
@@ -158,16 +148,19 @@ export function checkReachability(root: string, options: { offline?: boolean } =
     return out;
   }
 
-  const env = remoteEnv(userSshCommand(root), process.env.GIT_SSH ?? "");
+  // A shorter list of the user's own still counts.
+  const allowed = process.env.GIT_ALLOW_PROTOCOL?.split(":");
+  const protocols = REMOTE_PROTOCOLS.filter((p) => allowed?.includes(p) ?? true).join(":") || "none";
+  const env = { ...remoteEnv(userSshCommand(root), process.env.GIT_SSH ?? ""), GIT_ALLOW_PROTOCOL: protocols };
   let unchecked = false;
   let n = 0;
   for (const remote of remotes) {
     try {
       const listing = git(
         root,
-        ["-c", "credential.helper=", "-c", "protocol.ext.allow=never", "ls-remote", "--refs", "--", remote],
-        env,
-        REMOTE_TIMEOUT_MS,
+        // The repository's own `remote.<name>.uploadpack` would be a program to run, on this computer for a remote that is a folder.
+        ["ls-remote", "--upload-pack=git-upload-pack", "--refs", "--", remote],
+        { env, timeout: REMOTE_TIMEOUT_MS },
       );
       for (const l of lines(listing)) {
         const ref = l.split("\t")[1] ?? "";

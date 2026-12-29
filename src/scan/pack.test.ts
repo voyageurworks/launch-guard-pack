@@ -163,8 +163,19 @@ describe("scanPackageManifest", () => {
       ["main", { main: "dist/index.js" }],
       ["a bin outside the package", { bin: "../outside.js" }],
       ["a bin that is a folder", { bin: "dist" }],
+      ["main, with only a stylesheet from the same build folder there", { main: "dist/index.js" }],
+      ["main in the top folder, which the files list names", { files: ["dist", "index.js"], main: "index.js" }],
     ])("warns once when %s is not in the package", (_name, fields) => {
-      expect(shipped(fields, ["dist/readme.txt"])).toEqual(missing);
+      expect(shipped(fields, ["dist/readme.txt", "dist/x.css"])).toEqual(missing);
+    });
+
+    it.each([
+      ["nothing but a readme beside it", ["README.md"]],
+      ["the source it is built from", ["index.ts", "style.css"]],
+      ["another script", ["lib/a.mjs", "style.css"]],
+      ["a stylesheet only inside a bundled dependency", ["node_modules/a/a.css"]],
+    ])("warns about a missing main in the top folder with %s", (_name, files) => {
+      expect(shipped({ main: "index.js" }, files)).toEqual(missing);
     });
 
     it.each([
@@ -174,6 +185,10 @@ describe("scanPackageManifest", () => {
       ["a missing main with an index.js that Node uses instead", { main: "dist/gone.js" }, ["index.js"]],
       ["a program that ships beside the unused main that npm init writes", { bin: "dist/main.js", main: "index.js" }, ["dist/main.js"]],
       ["a stale main beside exports", { exports: "./dist/a.js", main: "index.js" }, ["dist/a.js"]],
+      ["a stylesheet package with the main that npm init wrote", { main: "index.js" }, ["dist/x.css"]],
+      ["a stylesheet package with another left-over main", { main: "./gulpfile.js" }, ["scss/_x.scss", "dist/x.css"]],
+      ["a package of fonts, images or data with a left-over main", { main: "index.js" }, ["a.woff2", "b.svg", "tsconfig.base.json"]],
+      ["a package that names its stylesheet", { main: "dist/index.js", style: "dist/x.css" }, ["dist/x.css"]],
       ["a package that only ships types", { types: "dist/a.d.ts", main: "index.js" }, ["dist/a.d.ts"]],
       ["a bin written with a leading slash, which npm accepts", { bin: "/dist/main.js" }, ["dist/main.js"]],
       ["no main and no bin", {}, []],

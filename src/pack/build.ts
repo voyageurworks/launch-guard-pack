@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { safeEnv } from "../git.js";
 
 export const NPM_PACK_TIMEOUT_MS = 120_000;
 
@@ -96,7 +97,7 @@ export function runNpmPack(cwd: string, destDir: string, timeoutMs: number = NPM
       if (!copySanitized(cwd, copy, manifest)) return null;
       packCwd = copy;
     }
-    return spawnPack(packCwd, destDir, timeoutMs);
+    return spawnPack(packCwd, destDir, timeoutMs, cwd);
   } catch {
     return null;
   } finally {
@@ -104,27 +105,42 @@ export function runNpmPack(cwd: string, destDir: string, timeoutMs: number = NPM
   }
 }
 
-/** Runs `npm pack --ignore-scripts` in `cwd` (a folder with no pack-time scripts left) and returns the single tarball path, or null. */
-function spawnPack(cwd: string, destDir: string, timeoutMs: number): string | null {
-  const args = ["pack", "--ignore-scripts", "--pack-destination", destDir];
-  // Node refuses to spawn .cmd files directly on Windows, so npm goes through the command interpreter there.
-  const windows = process.platform === "win32";
-  const command = windows ? (process.env.ComSpec ?? "cmd.exe") : "npm";
-  const argv = windows ? ["/d", "/s", "/c", "npm", ...args] : args;
-  const result = spawnSync(command, argv, {
-    cwd,
-    timeout: timeoutMs,
-    stdio: ["ignore", "ignore", "ignore"],
-    windowsHide: true,
-    env: {
-      ...process.env,
+/** Starts npm. Node refuses to spawn .cmd files directly on Windows, so npm goes through the command interpreter there. */
+function npm(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout: number, stdout: "pipe" | "ignore") {
+  const [command, argv] = process.platform === "win32" ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", "npm", ...args]] : ["npm", args];
+  return spawnSync(command, argv, { cwd, env, timeout, encoding: "utf8", stdio: ["ignore", stdout, "ignore"], windowsHide: true });
+}
+
+/**
+ * On Windows `npm.cmd` first asks for npm's global folder and runs the npm it finds there. A `prefix` in the project's `.npmrc` would
+ * point that at the project itself, so the answer is fetched from a folder outside the project and handed over in the environment,
+ * which npm ranks above a project's `.npmrc`. Null when npm does not answer.
+ */
+function withGlobalPrefix(env: NodeJS.ProcessEnv, neutral: string, timeout: number): NodeJS.ProcessEnv | null {
+  if (process.platform !== "win32" || Object.keys(env).some((k) => k.toLowerCase() === "npm_config_prefix" && env[k])) return env;
+  const answer = npm(["prefix", "--global"], neutral, env, timeout, "pipe");
+  const prefix = answer.error || answer.status !== 0 ? "" : answer.stdout.trim();
+  return prefix === "" ? null : { ...env, npm_config_prefix: prefix };
+}
+
+/**
+ * Runs `npm pack --ignore-scripts` in `cwd` (a folder with no pack-time scripts left) and returns the single tarball path, or null.
+ * `project` is the folder that was asked for; no program is taken from it.
+ */
+function spawnPack(cwd: string, destDir: string, timeoutMs: number, project: string): string | null {
+  const env = withGlobalPrefix(
+    safeEnv(project, {
       npm_config_ignore_scripts: "true",
       npm_config_update_notifier: "false",
       npm_config_audit: "false",
       npm_config_fund: "false",
       npm_config_logs_max: "0",
-    },
-  });
+    }),
+    destDir,
+    timeoutMs,
+  );
+  if (env === null) return null;
+  const result = npm(["pack", "--ignore-scripts", "--pack-destination", destDir], cwd, env, timeoutMs, "ignore");
   if (result.error || result.status !== 0) return null;
   try {
     const tarballs = readdirSync(destDir).filter((n) => n.endsWith(".tgz"));

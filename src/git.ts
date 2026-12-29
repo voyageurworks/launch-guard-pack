@@ -1,0 +1,116 @@
+import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, isAbsolute, relative, resolve, sep } from "node:path";
+import { GIT_QUICK_TIMEOUT_MS } from "./gitTimeouts.js";
+
+/**
+ * The one place that decides how other programs are started. The scanned folder may be someone else's clone, so neither a file
+ * in it nor a line in its `.git/config` may choose a program that runs.
+ */
+
+const WINDOWS = process.platform === "win32";
+
+/**
+ * Windows looks for a program in the current folder before the PATH, so a `git.exe` or `npm.cmd` in the scanned folder would run.
+ * This switch turns that off, for programs started from here and for cmd.exe. Every entry point calls it before anything starts.
+ */
+export function hardenProcess(): void {
+  process.env.NoDefaultCurrentDirectoryInExePath = "1";
+}
+
+const real = (p: string): string => {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return resolve(p);
+  }
+};
+
+function isInside(folder: string, parent: string): boolean {
+  const way = relative(parent, folder); // ignores letter case on Windows
+  return way !== ".." && !way.startsWith(`..${sep}`) && !isAbsolute(way);
+}
+
+/**
+ * `value` (a PATH) without the entries a repository could fill: empty and relative ones, which mean the current folder, every
+ * `node_modules/.bin` (npx puts the one of the current folder first), and any folder inside `root`. A person whose whole home folder is a
+ * repository keeps the programs in it.
+ */
+export function trustedPath(value: string, root: string, home: string = homedir()): string {
+  const entries = WINDOWS ? (value.match(/(?:"[^"]*(?:"|$)|[^;])+/g) ?? []) : value.split(delimiter);
+  const roots = isInside(home, root) || isInside(real(home), real(root)) ? [] : [resolve(root), real(root)];
+  const kept = entries.filter((entry) => {
+    const folder = WINDOWS ? entry.replace(/"/g, "") : entry;
+    if (WINDOWS ? !/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(folder) : !isAbsolute(folder)) return false;
+    if (/[\\/]node_modules[\\/]+\.bin[\\/]*$/i.test(folder)) return false;
+    return !roots.some((r) => isInside(resolve(folder), r) || isInside(real(folder), r));
+  });
+  // An empty PATH means the current folder on Linux and macOS.
+  return kept.length === 0 && !WINDOWS ? "/usr/bin:/bin" : kept.join(delimiter);
+}
+
+/** The environment for any program started while `root` is examined. */
+export function safeEnv(root: string, extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  hardenProcess();
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (WINDOWS ? key.toLowerCase() === "path" : key === "PATH") env[key] = trustedPath(env[key] ?? "", root);
+  }
+  return { ...env, ...extra };
+}
+
+/** Settings a repository's own config must not decide, because they name a program or change the text that is parsed. */
+const SAFE_OPTIONS = [
+  "--no-pager",
+  "-c", "core.fsmonitor=false",
+  "-c", "core.hooksPath=/dev/null",
+  "-c", "core.askPass=",
+  "-c", "credential.helper=",
+  "-c", "log.showSignature=false",
+  "-c", "diff.submodule=short",
+  "-c", "protocol.ext.allow=never",
+  "-c", "core.quotePath=false",
+  "-c", "i18n.logOutputEncoding=UTF-8",
+];
+
+const SAFE_ENV: Record<string, string> = {
+  // A partial clone fetches missing objects by itself, with programs its config names. Git before 2.45 does not know the first
+  // setting; the second one refuses every way of fetching, so those versions fail as well instead of connecting.
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_ALLOW_PROTOCOL: "none",
+  // Replacement objects and grafts show another history than the one that is stored and published.
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: "/dev/null",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_TERMINAL_PROMPT: "0",
+  // Messages in English, so "dubious ownership" is recognised.
+  LC_ALL: "C",
+};
+
+export interface GitOptions {
+  maxBuffer?: number;
+  timeout?: number;
+  /** Added to the environment, for the one call that may use the network. */
+  env?: Record<string, string>;
+  input?: string;
+  /** Keep what git says on its error stream, on the error that is thrown. It is never printed. */
+  keepErrors?: boolean;
+}
+
+/** Runs git in `root` and answers with the bytes it printed. Arguments go in as a list, never through a shell. */
+export function gitBytes(root: string, args: string[], options: GitOptions = {}): Buffer {
+  return execFileSync("git", [...SAFE_OPTIONS, ...args], {
+    cwd: root,
+    env: safeEnv(root, { ...SAFE_ENV, ...options.env }),
+    maxBuffer: options.maxBuffer ?? 256 * 1024 * 1024,
+    timeout: options.timeout ?? GIT_QUICK_TIMEOUT_MS,
+    ...(options.input === undefined ? {} : { input: options.input }),
+    stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", options.keepErrors ? "pipe" : "ignore"],
+  });
+}
+
+/** Like `gitBytes`, as text. */
+export function git(root: string, args: string[], options: GitOptions = {}): string {
+  return gitBytes(root, args, options).toString("utf8");
+}
