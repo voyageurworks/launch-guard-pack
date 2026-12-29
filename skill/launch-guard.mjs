@@ -464,7 +464,7 @@ function runNpmPack(cwd, destDir, timeoutMs = NPM_PACK_TIMEOUT_MS) {
       mkdirSync(folder);
     }
     const copy = above.length === 0 ? join3(work, "copy") : folder;
-    const workspace = relative2(start, copy).split(sep2).join("/");
+    const workspace = above.map(() => "w").join("/");
     writeFileSync(join3(start, "package.json"), JSON.stringify(above.length === 0 ? {} : { name: "start", private: true, workspaces: [workspace] }));
     mkdirSync(copy, { recursive: true });
     if (!copySanitized(cwd, copy, manifest))
