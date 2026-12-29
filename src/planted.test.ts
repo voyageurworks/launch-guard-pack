@@ -183,7 +183,7 @@ describe("trustedPath", () => {
   });
 
   it("never answers with an empty PATH where that would mean the current folder", () => {
-    expect(trustedPath(path("", "."), abs("zq"))).toBe(windows ? "" : "/usr/bin:/bin");
+    expect(trustedPath(path("", "."), abs("zq"))).toBe(windows ? "" : "/dev/null");
   });
 
   it.runIf(windows)("understands quotes, drive-relative folders and letter case as Windows does", () => {

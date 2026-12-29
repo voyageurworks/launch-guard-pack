@@ -124,7 +124,7 @@ function trustedPath(value, root, home = homedir2()) {
       return false;
     return !roots.some((r) => isInside(resolve(folder), r) || isInside(real(folder), r));
   });
-  return kept.length === 0 && !WINDOWS ? "/usr/bin:/bin" : kept.join(delimiter);
+  return kept.length === 0 && !WINDOWS ? "/dev/null" : kept.join(delimiter);
 }
 function safeEnv(root, extra = {}) {
   hardenProcess();

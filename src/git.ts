@@ -46,8 +46,8 @@ export function trustedPath(value: string, root: string, home: string = homedir(
     if (/[\\/]node_modules[\\/]+\.bin[\\/]*$/i.test(folder)) return false;
     return !roots.some((r) => isInside(resolve(folder), r) || isInside(real(folder), r));
   });
-  // An empty PATH means the current folder on Linux and macOS.
-  return kept.length === 0 && !WINDOWS ? "/usr/bin:/bin" : kept.join(delimiter);
+  // An empty PATH means the current folder on Linux and macOS. Nothing can be found in /dev/null, so a missing git is reported as missing.
+  return kept.length === 0 && !WINDOWS ? "/dev/null" : kept.join(delimiter);
 }
 
 /** The environment for any program started while `root` is examined. */

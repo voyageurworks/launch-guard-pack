@@ -228,6 +228,7 @@ describe("a repository git will not read", () => {
       repo.commit("one", { "a.txt": "x\n" });
       // git's own switch for its tests: every folder counts as owned by someone else.
       vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1"); // GitHub's runners trust every folder in the system settings
       const r = await run(repo.root, args);
       expect(r.code).toBe(2);
       expect(r.out).toBe("");
@@ -264,6 +265,7 @@ describe("a repository git will not read", () => {
     try {
       repo.commit("one", { "a.txt": "x\n", "package.json": '{"name":"demo","version":"1.0.0","files":["a.txt"]}' });
       vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1"); // GitHub's runners trust every folder in the system settings
       const r = await run(repo.root, ["--pack"]);
       expect(r.err).not.toContain("another user");
     } finally {
