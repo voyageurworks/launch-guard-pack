@@ -50,7 +50,7 @@ function namedByWorkspaces(workspaces: unknown, path: string): boolean {
     }
     const source = pattern
       .split("/")
-      .map((part) => (part === "**" ? "(?:[^/]+/)*" : `${part.replace(/[.-]/g, "\\$&").replace(/\*+/g, "[^/]*")}/`))
+      .map((part) => (part === "**" ? "(?:[^/]+/)*" : `${part.replace(/[\\^$.|?+()[\]{}-]/g, "\\$&").replace(/\*+/g, "[^/]*")}/`))
       .join("");
     if (new RegExp(`^${source}$`).test(`${path}/`)) named = !given.startsWith("!");
   }
@@ -133,6 +133,8 @@ export function runNpmPack(cwd: string, destDir: string, timeoutMs: number = NPM
     if (!statSync(cwd).isDirectory()) return null;
     // Some npm versions look upward for a project. Only the folder that was asked for may be packed, never a parent.
     if (!statSync(join(cwd, "package.json")).isFile()) return null;
+    // npm leaves out bundled dependencies when a folder on the way is a link, as the temporary folder's is on macOS.
+    cwd = realpathSync(cwd);
   } catch {
     return null;
   }
@@ -140,14 +142,14 @@ export function runNpmPack(cwd: string, destDir: string, timeoutMs: number = NPM
   if (manifest === null) return null;
   let work: string | null = null;
   try {
-    work = mkdtempSync(join(tmpdir(), "lg-packsrc-"));
+    work = realpathSync(mkdtempSync(join(tmpdir(), "lg-packsrc-")));
     const start = join(work, "empty");
     mkdirSync(start);
     const above = ignoreFolders(cwd);
     // npm 9 on Windows reads # and % in a path as in a web address and could pack another folder, so such a project is copied too.
-    if (above.length === 0 && !definesPackScripts(manifest) && !/[#%]/.test(resolve(cwd))) {
+    if (above.length === 0 && !definesPackScripts(manifest) && !/[#%]/.test(cwd)) {
       writeFileSync(join(start, "package.json"), "{}\n");
-      return spawnPack(start, resolve(cwd), destDir, timeoutMs, cwd);
+      return spawnPack(start, cwd, destDir, timeoutMs, cwd);
     }
     // A copy without pack-time scripts. For a package inside a monorepo it lies as deep under `start` as the original under the
     // monorepo's top, with the same ignore files on the way and that one workspace, so npm leaves out the same files.

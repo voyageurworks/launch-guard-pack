@@ -141,6 +141,17 @@ describe.skipIf(!NPM_OK)(`the package holds the same files as npm's own (npm ${N
     expect(pack(root)).toEqual(plainPack(root));
   }, SLOW);
 
+  it.each([
+    ["the project itself", {}],
+    ["its copy without pack-time scripts", { scripts: { prepack: "node x" } }],
+  ])("bundled dependencies, when the project and the temporary folder are reached through a link: %s", (_name, more) => {
+    const d = dir({ "real/package.json": pkg("a", { ...more, bundleDependencies: ["d"], dependencies: { d: "1.0.0" } }), "real/node_modules/d/package.json": pkg("d") });
+    mkdirSync(join(d.root, "tmp"));
+    for (const [to, from] of [["real", "link"], ["tmp", "tmplink"]] as const) symlinkSync(join(d.root, to), join(d.root, from), "junction");
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, join(d.root, "tmplink"));
+    expect(pack(join(d.root, "link"))).toEqual(["node_modules/d/package.json", "package.json"]);
+  }, SLOW);
+
   it("a folder name with spaces and signs that mean something to a shell", () => {
     const name = "a b&c%PATH%d#e^f!g'h(i)[j];k,l=é";
     const root = join(dir({ [`${name}/package.json`]: pkg("a"), [`${name}/x.txt`]: "", [`${name}/p/package.json`]: pkg("p", { scripts: { prepare: "node x" } }) }).root, name);

@@ -365,7 +365,7 @@ function namedByWorkspaces(workspaces, path) {
         return false;
       continue;
     }
-    const source = pattern.split("/").map((part) => part === "**" ? "(?:[^/]+/)*" : `${part.replace(/[.-]/g, "\\$&").replace(/\*+/g, "[^/]*")}/`).join("");
+    const source = pattern.split("/").map((part) => part === "**" ? "(?:[^/]+/)*" : `${part.replace(/[\\^$.|?+()[\]{}-]/g, "\\$&").replace(/\*+/g, "[^/]*")}/`).join("");
     if (new RegExp(`^${source}$`).test(`${path}/`))
       named = !given.startsWith("!");
   }
@@ -438,6 +438,7 @@ function runNpmPack(cwd, destDir, timeoutMs = NPM_PACK_TIMEOUT_MS) {
       return null;
     if (!statSync(join3(cwd, "package.json")).isFile())
       return null;
+    cwd = realpathSync2(cwd);
   } catch {
     return null;
   }
@@ -446,13 +447,13 @@ function runNpmPack(cwd, destDir, timeoutMs = NPM_PACK_TIMEOUT_MS) {
     return null;
   let work = null;
   try {
-    work = mkdtempSync(join3(tmpdir(), "lg-packsrc-"));
+    work = realpathSync2(mkdtempSync(join3(tmpdir(), "lg-packsrc-")));
     const start = join3(work, "empty");
     mkdirSync(start);
     const above = ignoreFolders(cwd);
-    if (above.length === 0 && !definesPackScripts(manifest) && !/[#%]/.test(resolve2(cwd))) {
+    if (above.length === 0 && !definesPackScripts(manifest) && !/[#%]/.test(cwd)) {
       writeFileSync(join3(start, "package.json"), "{}\n");
-      return spawnPack(start, resolve2(cwd), destDir, timeoutMs, cwd);
+      return spawnPack(start, cwd, destDir, timeoutMs, cwd);
     }
     let folder = start;
     for (const dir of above) {
