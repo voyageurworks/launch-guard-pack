@@ -37,7 +37,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - run: npx -y ${PACKAGE} . --offline`;
+      # Started outside the checkout, so nothing in it can choose what npx runs.
+      - run: cd "$RUNNER_TEMP" && npx -y ${PACKAGE} "$GITHUB_WORKSPACE" --offline`;
 
 /** A pre-push hook that needs nothing installed beyond Node. */
 export const HOOK_NPX = `#!/bin/sh

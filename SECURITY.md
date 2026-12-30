@@ -22,6 +22,6 @@ Anything that breaks that promise is a security bug, even if it looks small. For
 - a scanned repository makes the tool run a program: a file in it, or a setting in its `.git/config`, `.npmrc`, `package.json` or `.corepack.env`;
 - a crafted file name or file content makes the report print something it should not.
 
-What `npx` does before the tool starts is outside its control: it reads the `.npmrc` and `node_modules` of the folder you start it in. For a repository you do not trust, start it from another folder and give the path.
+What `npx` does before the tool starts is outside its control: it reads the `.npmrc` and `node_modules` of the folder you start it in. For a repository you do not trust, start it from another folder and give the path. The GitHub Action does that itself from `@v0.2.7`.
 
 Missed detections (a real secret the scanner did not flag) and false alarms are ordinary bugs; please report those as normal issues using made-up examples.

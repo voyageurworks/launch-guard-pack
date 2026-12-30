@@ -257,7 +257,7 @@ Exit code `0` means no blocking findings, `1` means at least one blocking findin
 
 ## Scanning a repository you do not trust
 
-The scanned folder does not get to choose a program that runs: not with a `git.exe`, `npm.cmd` or `node_modules/.bin` of its own, and not with its `.git/config`, `.npmrc`, `packageManager` field or `.corepack.env`. Its settings cannot make git write a file or send anything either. (Versions 0.2.6 and earlier did not hold to this; see the [changelog](CHANGELOG.md).) `npx` is another matter: it looks at the folder you start it in, its `.npmrc` and `node_modules` included, before this tool runs. So start it from a folder of your own and give the path: `npx -y @voyageurworks/launch-guard-pack path/to/the/repo --offline`.
+The scanned folder does not get to choose a program that runs: not with a `git.exe`, `npm.cmd` or `node_modules/.bin` of its own, and not with its `.git/config`, `.npmrc`, `packageManager` field or `.corepack.env`. Its settings cannot make git write a file or send anything either. (Versions 0.2.6 and earlier did not hold to this; see the [changelog](CHANGELOG.md).) `npx` is another matter: it looks at the folder you start it in, its `.npmrc` and `node_modules` included, before this tool runs. So start it from a folder of your own and give the path: `npx -y @voyageurworks/launch-guard-pack path/to/the/repo --offline`. The GitHub Action (from `@v0.2.7`) and the job in [docs/ci.md](docs/ci.md) already start outside the checked-out folder.
 
 ## Stop your assistant reading the list
 

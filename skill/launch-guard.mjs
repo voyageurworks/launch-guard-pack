@@ -2193,7 +2193,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - run: npx -y ${PACKAGE} . --offline`;
+      # Started outside the checkout, so nothing in it can choose what npx runs.
+      - run: cd "$RUNNER_TEMP" && npx -y ${PACKAGE} "$GITHUB_WORKSPACE" --offline`;
 var HOOK_NPX = `#!/bin/sh
 # launch-guard pre-push hook. Save as .git/hooks/pre-push and make it executable (chmod +x).
 # A non-zero result stops the push: 1 means a blocking finding, 2 means the tool could not run.
