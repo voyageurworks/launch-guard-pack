@@ -1,5 +1,5 @@
 name: launch-guard
-description: Scan a git repo or an npm package for secrets, old commits and publishing gaps before it goes public. Report-only.
+description: Scan a git repository, its history or an npm package for secrets and publishing gaps before it goes public. Report-only.
 author: Voyageur Works
 branding:
   icon: shield
