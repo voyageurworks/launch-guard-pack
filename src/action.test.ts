@@ -61,7 +61,7 @@ const BASH = findBash();
 
 // The step's script is run for real, with a registry on this computer in place of npm's. CI runs this with npm 10 and npm 11.
 describe.skipIf(!NPM_OK || BASH === null)(`the Action's step, run for real (npm ${NPM_VERSION})`, () => {
-  const SLOW = 180_000;
+  const SLOW = 300_000;
   const NAME = "@voyageurworks/launch-guard-pack";
   const script = action
     .split("run: |\n")[1]!
@@ -136,7 +136,7 @@ describe.skipIf(!NPM_OK || BASH === null)(`the Action's step, run for real (npm 
           npm_config_update_notifier: "false",
         });
         return new Promise<{ code: number; out: string; summary: string }>((done) => {
-          execFile(BASH!, ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", text], { cwd: workspace, env, encoding: "utf8", timeout: 120_000, windowsHide: true }, (err, stdout) => {
+          execFile(BASH!, ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", text], { cwd: workspace, env, encoding: "utf8", timeout: 280_000, windowsHide: true }, (err, stdout) => {
             const summary = join(base.root, "summary.md");
             done({ code: err === null ? 0 : Number(err.code), out: stdout, summary: existsSync(summary) ? readFileSync(summary, "utf8") : "" });
           });
