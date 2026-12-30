@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import type { SpawnSyncOptions } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -21,7 +22,7 @@ type Manifest = Record<string, unknown>;
 /** The project's package.json as an object, or null when it is missing, unreadable or not a JSON object. */
 function readManifest(cwd: string): Manifest | null {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
+    const parsed: unknown = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8").replace(/^\uFEFF/, ""));
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Manifest) : null;
   } catch {
     return null;
@@ -66,57 +67,89 @@ export function workspaceRoot(project: string): string | null {
 }
 
 const IGNORE_FILES = [".npmignore", ".gitignore"];
+/** Stands for each folder name between a monorepo's top and the package in the copy, because a real name could mean something in a pattern. No project can have a folder of this name. */
+const STEP = `lg-${randomUUID()}`;
 
-/** The folders from a monorepo's top down to the one that holds `project`, when any of them has ignore files; npm applies those too. */
-function ignoreFolders(project: string): string[] {
-  const root = workspaceRoot(project);
-  if (root === null) return [];
+/** The folders from the monorepo's `top` down to the one that holds `project`. npm applies the ignore files in them to the package. */
+function foldersAbove(top: string, project: string): string[] {
   const folders: string[] = [];
-  for (let dir = dirname(resolve(project)); ; dir = dirname(dir)) {
+  for (let dir = dirname(project); ; dir = dirname(dir)) {
     folders.unshift(dir);
-    if (dir === root) break;
+    if (dir === top) return folders;
   }
-  return folders.some((dir) => IGNORE_FILES.some((name) => existsSync(join(dir, name)))) ? folders : [];
+}
+
+const contains = (folder: string, path: string): boolean => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep);
+
+/** The names npm looks up to bundle: what the project asks for, and everything a bundled package needs to run. More than needed does no harm. */
+function bundledNames(manifest: Manifest, isProject: boolean): string[] {
+  const keys = (value: unknown): string[] => (typeof value === "object" && value !== null ? Object.keys(value) : []);
+  const needed = [...keys(manifest.dependencies), ...keys(manifest.optionalDependencies)];
+  const names = !isProject
+    ? needed
+    : [manifest.bundleDependencies, manifest.bundledDependencies].flatMap((b) => (b === true ? needed : Array.isArray(b) ? b.filter((n) => typeof n === "string") : keys(b)));
+  // Only names a folder in node_modules can have; never a path that leads elsewhere.
+  return names.filter((name) => /^(?:@[^\\/]+\/)?[^.\\/][^\\/]*$/.test(name));
 }
 
 /**
- * Copies the project into `dst` without `.git`, any `node_modules` folder (the top-level one is linked back so bundled
- * dependencies are still packed) or symbolic links, and writes a package.json with the pack-time scripts removed. The
- * project itself is never changed. Returns false when the project is larger than the copy limits.
+ * Copies the project, and every package it bundles with all that those need, from `top` into `copyTop`, each to the same place, so npm finds
+ * and leaves out the same files. Links are made again inside the copy and never followed out of `top`. The project's package.json loses its
+ * pack-time scripts; the project itself is never changed. Returns false when a link leaves `top` or the copy would be too large: then the
+ * full list of files can't be known.
  */
-function copySanitized(src: string, dst: string, manifest: Manifest): boolean {
+function copyProject(project: string, top: string, copyTop: string, manifest: Manifest): boolean {
+  const steps = relative(top, project).split(sep);
+  const place = (path: string): string => {
+    let same = top !== project;
+    return join(copyTop, ...relative(top, path).split(sep).map((part, i) => ((same &&= part === steps[i]) ? STEP : part)));
+  };
   let files = 0;
   let bytes = 0;
-  const walk = (rel: string): boolean => {
-    for (const entry of readdirSync(join(src, rel), { withFileTypes: true })) {
-      if (entry.name === ".git" || entry.name === "node_modules") continue;
-      const path = rel ? `${rel}/${entry.name}` : entry.name;
-      const st = lstatSync(join(src, path));
-      if (st.isSymbolicLink()) continue;
+  const copyFolder = (from: string, skip: string[]): boolean => {
+    mkdirSync(place(from), { recursive: true });
+    for (const name of readdirSync(from)) {
+      if (skip.includes(name)) continue;
+      const path = join(from, name);
+      const st = lstatSync(path);
       if (st.isDirectory()) {
-        mkdirSync(join(dst, path));
-        if (!walk(path)) return false;
+        if (!copyFolder(path, [])) return false;
       } else if (st.isFile()) {
         files++;
         bytes += st.size;
         if (files > COPY_MAX_FILES || bytes > COPY_MAX_BYTES) return false;
-        copyFileSync(join(src, path), join(dst, path));
+        copyFileSync(path, place(path));
       }
     }
     return true;
   };
-  if (!walk("")) return false;
-  const scripts = { ...(manifest.scripts as Manifest) };
-  for (const key of PACK_SCRIPTS) delete scripts[key];
-  writeFileSync(join(dst, "package.json"), JSON.stringify({ ...manifest, scripts }, null, 2) + "\n");
-  const modules = join(src, "node_modules");
-  if (existsSync(modules)) {
-    try {
-      symlinkSync(realpathSync(modules), join(dst, "node_modules"), "junction");
-    } catch {
-      // without the link only bundled dependencies are missing from the package
+
+  const seen = new Set([project]);
+  for (const from of seen) {
+    const own = from === project ? manifest : (readManifest(from) ?? {});
+    // npm takes nothing from these two folders of a package, unless one of these fields names a file there.
+    const named = JSON.stringify([own.main, own.browser, own.bin, own.directories]);
+    if (!copyFolder(from, [".git", "node_modules"].filter((name) => !named.includes(name)))) return false;
+    for (const name of bundledNames(own, from === project)) {
+      // npm looks in the package's own node_modules, then upward, as far as the first folder that also holds the project.
+      for (let dir = from; ; dir = dirname(dir)) {
+        const path = join(dir, "node_modules", name);
+        if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) {
+          const real = realpathSync(path);
+          if (real !== path) {
+            if (!contains(top, real) || (real !== project && contains(real, project))) return false;
+            mkdirSync(dirname(place(path)), { recursive: true });
+            if (!lstatSync(place(path), { throwIfNoEntry: false })) symlinkSync(place(real), place(path), "junction");
+          }
+          seen.add(real);
+        }
+        if (contains(dir, project)) break;
+      }
     }
   }
+  const scripts = { ...(manifest.scripts as Manifest) };
+  for (const key of PACK_SCRIPTS) delete scripts[key];
+  writeFileSync(join(place(project), "package.json"), JSON.stringify({ ...manifest, scripts }, null, 2) + "\n");
   return true;
 }
 
@@ -145,26 +178,24 @@ export function runNpmPack(cwd: string, destDir: string, timeoutMs: number = NPM
     work = realpathSync(mkdtempSync(join(tmpdir(), "lg-packsrc-")));
     const start = join(work, "empty");
     mkdirSync(start);
-    const above = ignoreFolders(cwd);
+    const top = workspaceRoot(cwd);
+    const above = top === null ? [] : foldersAbove(top, cwd);
+    // A `files` list wins over the ignore files above a package, so they matter only without one.
+    const ignoredFromAbove = !Array.isArray(manifest.files) && above.some((dir) => IGNORE_FILES.some((name) => existsSync(join(dir, name))));
     // npm 9 on Windows reads # and % in a path as in a web address and could pack another folder, so such a project is copied too.
-    if (above.length === 0 && !definesPackScripts(manifest) && !/[#%]/.test(cwd)) {
+    if (!ignoredFromAbove && !definesPackScripts(manifest) && !/[#%]/.test(cwd)) {
       writeFileSync(join(start, "package.json"), "{}\n");
       return spawnPack(start, cwd, destDir, timeoutMs, cwd);
     }
-    // A copy without pack-time scripts. For a package inside a monorepo it lies as deep under `start` as the original under the
-    // monorepo's top, with the same ignore files on the way and that one workspace, so npm leaves out the same files.
-    let folder = start;
-    for (const dir of above) {
-      for (const name of IGNORE_FILES) if (existsSync(join(dir, name))) copyFileSync(join(dir, name), join(folder, name));
-      folder = join(folder, "w");
-      mkdirSync(folder);
-    }
-    const copy = above.length === 0 ? join(work, "copy") : folder;
-    const workspace = above.map(() => "w").join("/");
-    writeFileSync(join(start, "package.json"), JSON.stringify(above.length === 0 ? {} : { name: "start", private: true, workspaces: [workspace] }));
-    mkdirSync(copy, { recursive: true });
-    if (!copySanitized(cwd, copy, manifest)) return null;
-    return spawnPack(start, above.length === 0 ? copy : null, destDir, timeoutMs, cwd, workspace);
+    // A package inside a monorepo is copied to the same depth under `start`, as its one workspace, so the ignore files above it count.
+    const workspace = above.map(() => STEP).join("/");
+    const copyTop = top === null ? join(work, "copy") : start;
+    if (!copyProject(cwd, top ?? cwd, copyTop, manifest)) return null;
+    above.forEach((dir, depth) => {
+      for (const name of IGNORE_FILES) if (existsSync(join(dir, name))) copyFileSync(join(dir, name), join(start, ...above.slice(0, depth).map(() => STEP), name));
+    });
+    writeFileSync(join(start, "package.json"), JSON.stringify(top === null ? {} : { name: "start", private: true, workspaces: [workspace] }));
+    return spawnPack(start, top === null ? copyTop : null, destDir, timeoutMs, cwd, workspace);
   } catch {
     return null;
   } finally {

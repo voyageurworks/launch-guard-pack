@@ -46,6 +46,15 @@ const NO_ENTRIES: DenyEntry[] = [];
 const labels = (fs: Array<{ severity: string; label: string; file: string }>) => fs.map((f) => `${f.severity}:${f.label}:${f.file}`);
 
 describe("scanPackage", () => {
+  it("reads the project's own package.json, because the packed copy may have lost its pack-time scripts", () => {
+    const d = deps([{ name: "package/package.json", data: '{"name":"demo","files":["dist"]}' }]);
+    const root = source();
+    writeFileSync(join(root, "package.json"), `{"name":"demo","files":["dist"],\n"scripts":{"prepack":"echo ${FAKE_AWS}"}}`);
+    const r = scanPackage(root, NO_ENTRIES, d);
+    if (!r.ok) throw new Error("expected ok");
+    expect(r.findings).toContainEqual(expect.objectContaining({ severity: "block", file: "package.json", line: 2, label: "secret format" }));
+  });
+
   it("scans what the tarball holds, including dist and node_modules, and reports package-relative paths", () => {
     const d = deps([
       { name: "package/package.json", data: '{"name":"demo","files":["dist"]}' },

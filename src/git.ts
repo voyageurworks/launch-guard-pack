@@ -102,9 +102,43 @@ export interface GitOptions {
   keepErrors?: boolean;
 }
 
+const userFiles = new Map<string, string[]>();
+
+/**
+ * Options that give git the user's own global ignore and attribute files, in place of any that the repository's config names: a file it
+ * names elsewhere could keep other files out of the scan. A setting on the command line wins over every config file.
+ */
+function userFileOptions(root: string): string[] {
+  const known = userFiles.get(root);
+  if (known !== undefined) return known;
+  // Where git looks when nothing is set.
+  const base = process.env.XDG_CONFIG_HOME || (WINDOWS || process.env.HOME ? "~/.config" : "");
+  const files = new Map([["core.excludesfile", base && `${base}/git/ignore`], ["core.attributesfile", base && `${base}/git/attributes`]]);
+  let options: string[] = [];
+  const asOptions = () => [...files].flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+  try {
+    const out = runGit(root, ["config", "--includes", "--show-scope", "-z", "--get-regexp", "^core\\.(excludes|attributes)file$"], [], {}).toString("utf8");
+    const fields = out.split("\0");
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const [key, value] = fields[i + 1]!.split("\n", 2);
+      if (value !== undefined && ["system", "global", "command"].includes(fields[i]!)) files.set(key!, value);
+    }
+    options = asOptions();
+  } catch (err) {
+    // 1 means that nothing is set. Anything else, such as a git before 2.26, leaves git to itself.
+    if ((err as { status?: unknown }).status === 1) options = asOptions();
+  }
+  userFiles.set(root, options);
+  return options;
+}
+
 /** Runs git in `root` and answers with the bytes it printed. Arguments go in as a list, never through a shell. */
 export function gitBytes(root: string, args: string[], options: GitOptions = {}): Buffer {
-  return execFileSync("git", [...SAFE_OPTIONS, ...args], {
+  return runGit(root, args, userFileOptions(root), options);
+}
+
+function runGit(root: string, args: string[], more: string[], options: GitOptions): Buffer {
+  return execFileSync("git", [...SAFE_OPTIONS, ...more, ...args], {
     cwd: options.cwd ?? root,
     env: safeEnv(root, { ...SAFE_ENV, ...options.env }),
     maxBuffer: options.maxBuffer ?? 256 * 1024 * 1024,

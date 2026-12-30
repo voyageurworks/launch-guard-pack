@@ -49,6 +49,8 @@ jobs:
       - run: cd "$RUNNER_TEMP" && npx -y @voyageurworks/launch-guard-pack "$GITHUB_WORKSPACE" --offline
 ```
 
+The last line is for a bash shell, which Linux and macOS runners use. On a Windows runner, add `shell: bash` to that step.
+
 ## The launch-guard Action (shorter)
 
 The repository root holds a composite Action, so the scan step (the last line above) becomes one `uses:` line. You still need checkout with full history and `setup-node`. It always runs `--offline`, runs the published `@voyageurworks/launch-guard-pack` (it needs Node 22 or newer, so keep the `setup-node` step), and writes the report into the job summary. From `@v0.2.7` it starts npm in an empty folder, so the checkout's own `.npmrc` is not used; a registry set through `setup-node` or your user `.npmrc` still is. The report holds file names and line numbers only, so treat the summary like the repository.

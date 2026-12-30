@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { displayPath } from "../denylist.js";
@@ -54,6 +54,10 @@ export function scanPackage(sourceRoot: string, entries: DenyEntry[], deps: Pack
       if (err instanceof TarError) return { ok: false, reason: "read" };
       throw err;
     }
+
+    // The packed one may have lost its pack-time scripts; npm publishes the project's own.
+    const manifest = join(sourceRoot, "package.json");
+    if (extracted.files.includes("package.json") && lstatSync(manifest, { throwIfNoEntry: false })?.isFile()) copyFileSync(manifest, join(pkgDir, "package.json"));
 
     // Everything that ships is scanned: .git, node_modules and dist are not skipped, and git is never asked.
     const files = listRepoFiles(pkgDir, isEnvFile, { includeAll: true });

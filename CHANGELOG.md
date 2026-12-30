@@ -6,6 +6,7 @@
 
 - git refuses to read the repository, for example because another user owns it. This can show up in container jobs; [docs/ci.md](docs/ci.md) has the one line to add. It used to say "not a repository root" and pass.
 - None of the history could be read: stored commits are missing or damaged, a branch is broken, git did not answer in time, or it is a partial clone without the old files. It used to say "history incomplete" and pass. A history that was partly read still says "history incomplete" and can pass.
+- `--pack` has to copy the project first, and the copy would pass 50,000 files or 256 MB, or a bundled package is a link that leads out of the project or its monorepo. It copies only a package with pack-time scripts such as `prepare`, one in a monorepo with ignore files above it and no `files` list, or one with `#` or `%` in its path.
 
 **If you use the GitHub Action** with its default `version` (`0`), your next run uses 0.2.7 without any change on your side, also when your workflow names an older Action tag. The same goes for `npx` without a version. The numbers 0 and 1 mean what they did.
 
@@ -22,7 +23,9 @@
 
 - Exit code 2 when nothing of it could be read, as described at the top.
 - **Secrets in these places in the history are now found:** text in UTF-16 (Windows PowerShell 5.1 writes it), merges of three or more parents, commits hidden by a graft or by `git replace`, and files that only a ref points at. What cannot be read gives "history incomplete", in the text report and in `--json`. The merge check no longer needs git 2.36.
-- A remote over `git://` or through a helper program is now "remote not checked". So is one that only works with a proxy, certificate, ssh command or rewritten address set in the repository's own config; the same setting in your global git config still works.
+- **`--pack` now scans everything a bundled package brings along.** For a package with a `prepare` or other pack-time script, the packages that a bundled package needs were left out, so a secret in them gave a pass. Text inside such a script in `package.json` was not scanned either.
+- A repository's `.git/config` could name an ignore or attribute file elsewhere that kept a file out of the scan. Your own global ones are used now. The README says what [a `.git` folder from someone else](README.md#scanning-a-repository-you-do-not-trust) can still do.
+- A remote over `git://` or through a helper program is now "remote not checked". So is one that only works with a proxy, certificate, ssh command or rewritten address set in the repository's own config; the same setting in your global git config still works, unless an `includeIf "gitdir:..."` adds it.
 
 **Also new**
 

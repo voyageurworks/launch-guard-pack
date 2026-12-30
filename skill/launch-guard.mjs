@@ -171,8 +171,36 @@ var SAFE_ENV = {
   // Messages in English, so "dubious ownership" is recognised.
   LC_ALL: "C"
 };
+var userFiles = /* @__PURE__ */ new Map();
+function userFileOptions(root) {
+  const known = userFiles.get(root);
+  if (known !== void 0)
+    return known;
+  const base = process.env.XDG_CONFIG_HOME || (WINDOWS || process.env.HOME ? "~/.config" : "");
+  const files = /* @__PURE__ */ new Map([["core.excludesfile", base && `${base}/git/ignore`], ["core.attributesfile", base && `${base}/git/attributes`]]);
+  let options = [];
+  const asOptions = () => [...files].flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+  try {
+    const out = runGit(root, ["config", "--includes", "--show-scope", "-z", "--get-regexp", "^core\\.(excludes|attributes)file$"], [], {}).toString("utf8");
+    const fields = out.split("\0");
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const [key, value] = fields[i + 1].split("\n", 2);
+      if (value !== void 0 && ["system", "global", "command"].includes(fields[i]))
+        files.set(key, value);
+    }
+    options = asOptions();
+  } catch (err) {
+    if (err.status === 1)
+      options = asOptions();
+  }
+  userFiles.set(root, options);
+  return options;
+}
 function gitBytes(root, args, options = {}) {
-  return execFileSync("git", [...SAFE_OPTIONS, ...args], {
+  return runGit(root, args, userFileOptions(root), options);
+}
+function runGit(root, args, more, options) {
+  return execFileSync("git", [...SAFE_OPTIONS, ...more, ...args], {
     cwd: options.cwd ?? root,
     env: safeEnv(root, { ...SAFE_ENV, ...options.env }),
     maxBuffer: options.maxBuffer ?? 256 * 1024 * 1024,
@@ -332,6 +360,7 @@ function explainLabel(label) {
 
 // dist/pack/build.js
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { copyFileSync, existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync, mkdtempSync, readFileSync as readFileSync2, readdirSync as readdirSync2, realpathSync as realpathSync2, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join as join3, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
@@ -341,7 +370,7 @@ var COPY_MAX_FILES = 5e4;
 var COPY_MAX_BYTES = 256 * 1024 * 1024;
 function readManifest(cwd) {
   try {
-    const parsed = JSON.parse(readFileSync2(join3(cwd, "package.json"), "utf8"));
+    const parsed = JSON.parse(readFileSync2(join3(cwd, "package.json"), "utf8").replace(/^\uFEFF/, ""));
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
@@ -380,56 +409,79 @@ function workspaceRoot(project) {
   }
 }
 var IGNORE_FILES = [".npmignore", ".gitignore"];
-function ignoreFolders(project) {
-  const root = workspaceRoot(project);
-  if (root === null)
-    return [];
+var STEP = `lg-${randomUUID()}`;
+function foldersAbove(top, project) {
   const folders = [];
-  for (let dir = dirname(resolve2(project)); ; dir = dirname(dir)) {
+  for (let dir = dirname(project); ; dir = dirname(dir)) {
     folders.unshift(dir);
-    if (dir === root)
-      break;
+    if (dir === top)
+      return folders;
   }
-  return folders.some((dir) => IGNORE_FILES.some((name) => existsSync2(join3(dir, name)))) ? folders : [];
 }
-function copySanitized(src, dst, manifest) {
+var contains = (folder, path) => path === folder || path.startsWith(folder.endsWith(sep2) ? folder : folder + sep2);
+function bundledNames(manifest, isProject) {
+  const keys = (value) => typeof value === "object" && value !== null ? Object.keys(value) : [];
+  const needed = [...keys(manifest.dependencies), ...keys(manifest.optionalDependencies)];
+  const names = !isProject ? needed : [manifest.bundleDependencies, manifest.bundledDependencies].flatMap((b) => b === true ? needed : Array.isArray(b) ? b.filter((n) => typeof n === "string") : keys(b));
+  return names.filter((name) => /^(?:@[^\\/]+\/)?[^.\\/][^\\/]*$/.test(name));
+}
+function copyProject(project, top, copyTop, manifest) {
+  const steps = relative2(top, project).split(sep2);
+  const place = (path) => {
+    let same = top !== project;
+    return join3(copyTop, ...relative2(top, path).split(sep2).map((part, i) => (same &&= part === steps[i]) ? STEP : part));
+  };
   let files = 0;
   let bytes = 0;
-  const walk = (rel) => {
-    for (const entry of readdirSync2(join3(src, rel), { withFileTypes: true })) {
-      if (entry.name === ".git" || entry.name === "node_modules")
+  const copyFolder = (from, skip) => {
+    mkdirSync(place(from), { recursive: true });
+    for (const name of readdirSync2(from)) {
+      if (skip.includes(name))
         continue;
-      const path = rel ? `${rel}/${entry.name}` : entry.name;
-      const st = lstatSync2(join3(src, path));
-      if (st.isSymbolicLink())
-        continue;
+      const path = join3(from, name);
+      const st = lstatSync2(path);
       if (st.isDirectory()) {
-        mkdirSync(join3(dst, path));
-        if (!walk(path))
+        if (!copyFolder(path, []))
           return false;
       } else if (st.isFile()) {
         files++;
         bytes += st.size;
         if (files > COPY_MAX_FILES || bytes > COPY_MAX_BYTES)
           return false;
-        copyFileSync(join3(src, path), join3(dst, path));
+        copyFileSync(path, place(path));
       }
     }
     return true;
   };
-  if (!walk(""))
-    return false;
+  const seen = /* @__PURE__ */ new Set([project]);
+  for (const from of seen) {
+    const own = from === project ? manifest : readManifest(from) ?? {};
+    const named = JSON.stringify([own.main, own.browser, own.bin, own.directories]);
+    if (!copyFolder(from, [".git", "node_modules"].filter((name) => !named.includes(name))))
+      return false;
+    for (const name of bundledNames(own, from === project)) {
+      for (let dir = from; ; dir = dirname(dir)) {
+        const path = join3(dir, "node_modules", name);
+        if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) {
+          const real3 = realpathSync2(path);
+          if (real3 !== path) {
+            if (!contains(top, real3) || real3 !== project && contains(real3, project))
+              return false;
+            mkdirSync(dirname(place(path)), { recursive: true });
+            if (!lstatSync2(place(path), { throwIfNoEntry: false }))
+              symlinkSync(place(real3), place(path), "junction");
+          }
+          seen.add(real3);
+        }
+        if (contains(dir, project))
+          break;
+      }
+    }
+  }
   const scripts = { ...manifest.scripts };
   for (const key of PACK_SCRIPTS)
     delete scripts[key];
-  writeFileSync(join3(dst, "package.json"), JSON.stringify({ ...manifest, scripts }, null, 2) + "\n");
-  const modules = join3(src, "node_modules");
-  if (existsSync2(modules)) {
-    try {
-      symlinkSync(realpathSync2(modules), join3(dst, "node_modules"), "junction");
-    } catch {
-    }
-  }
+  writeFileSync(join3(place(project), "package.json"), JSON.stringify({ ...manifest, scripts }, null, 2) + "\n");
   return true;
 }
 function runNpmPack(cwd, destDir, timeoutMs = NPM_PACK_TIMEOUT_MS) {
@@ -450,26 +502,24 @@ function runNpmPack(cwd, destDir, timeoutMs = NPM_PACK_TIMEOUT_MS) {
     work = realpathSync2(mkdtempSync(join3(tmpdir(), "lg-packsrc-")));
     const start = join3(work, "empty");
     mkdirSync(start);
-    const above = ignoreFolders(cwd);
-    if (above.length === 0 && !definesPackScripts(manifest) && !/[#%]/.test(cwd)) {
+    const top = workspaceRoot(cwd);
+    const above = top === null ? [] : foldersAbove(top, cwd);
+    const ignoredFromAbove = !Array.isArray(manifest.files) && above.some((dir) => IGNORE_FILES.some((name) => existsSync2(join3(dir, name))));
+    if (!ignoredFromAbove && !definesPackScripts(manifest) && !/[#%]/.test(cwd)) {
       writeFileSync(join3(start, "package.json"), "{}\n");
       return spawnPack(start, cwd, destDir, timeoutMs, cwd);
     }
-    let folder = start;
-    for (const dir of above) {
+    const workspace = above.map(() => STEP).join("/");
+    const copyTop = top === null ? join3(work, "copy") : start;
+    if (!copyProject(cwd, top ?? cwd, copyTop, manifest))
+      return null;
+    above.forEach((dir, depth) => {
       for (const name of IGNORE_FILES)
         if (existsSync2(join3(dir, name)))
-          copyFileSync(join3(dir, name), join3(folder, name));
-      folder = join3(folder, "w");
-      mkdirSync(folder);
-    }
-    const copy = above.length === 0 ? join3(work, "copy") : folder;
-    const workspace = above.map(() => "w").join("/");
-    writeFileSync(join3(start, "package.json"), JSON.stringify(above.length === 0 ? {} : { name: "start", private: true, workspaces: [workspace] }));
-    mkdirSync(copy, { recursive: true });
-    if (!copySanitized(cwd, copy, manifest))
-      return null;
-    return spawnPack(start, above.length === 0 ? copy : null, destDir, timeoutMs, cwd, workspace);
+          copyFileSync(join3(dir, name), join3(start, ...above.slice(0, depth).map(() => STEP), name));
+    });
+    writeFileSync(join3(start, "package.json"), JSON.stringify(top === null ? {} : { name: "start", private: true, workspaces: [workspace] }));
+    return spawnPack(start, top === null ? copyTop : null, destDir, timeoutMs, cwd, workspace);
   } catch {
     return null;
   } finally {
@@ -519,7 +569,7 @@ function spawnPack(start, path, destDir, timeout, project, workspace = "") {
 }
 
 // dist/pack/run.js
-import { lstatSync as lstatSync3, mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, readFileSync as readFileSync5, rmSync as rmSync2 } from "node:fs";
+import { copyFileSync as copyFileSync2, lstatSync as lstatSync3, mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, readFileSync as readFileSync5, rmSync as rmSync2 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join7 } from "node:path";
 
@@ -1046,6 +1096,9 @@ function scanPackage(sourceRoot, entries, deps) {
         return { ok: false, reason: "read" };
       throw err;
     }
+    const manifest = join7(sourceRoot, "package.json");
+    if (extracted.files.includes("package.json") && lstatSync3(manifest, { throwIfNoEntry: false })?.isFile())
+      copyFileSync2(manifest, join7(pkgDir, "package.json"));
     const files = listRepoFiles(pkgDir, isEnvFile, { includeAll: true });
     const found = [
       ...deps.secrets(pkgDir, entries, files),

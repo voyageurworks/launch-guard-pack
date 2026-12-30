@@ -1,9 +1,11 @@
-import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { main } from "../cli.js";
 import { NPM_OK, NPM_VERSION, packedFiles, plainNpm } from "../testNpm.js";
 import { makeDir } from "../testRepos.js";
 import { runNpmPack, workspaceRoot } from "./build.js";
+import { extractTarball } from "./tar.js";
 
 // What the real npm on the PATH does with a hostile or unusual project. CI runs this with npm 10 (Node 22) and npm 11 (Node 24).
 const SLOW = 180_000;
@@ -135,6 +137,7 @@ describe.skipIf(!NPM_OK)(`the package holds the same files as npm's own (npm ${N
     ["bundled dependencies", { "package.json": pkg("a", { files: ["lib"], bundleDependencies: ["d", "@s/e"], dependencies: { d: "1.0.0", "@s/e": "1.0.0" } }), "lib/a.js": "", "node_modules/d/package.json": pkg("d"), "node_modules/@s/e/package.json": pkg("@s/e"), "node_modules/f/package.json": pkg("f") }, "."],
     ["the root of a monorepo", { "package.json": pkg("a", { workspaces: ["packages/*"] }), "packages/b/package.json": pkg("b", { files: ["x"] }), "packages/b/x": "", "packages/b/y": "", "top.txt": "" }, "."],
     ["one package of a monorepo", { "package.json": pkg("a", { workspaces: ["packages/*"] }), ".gitignore": ".env\n", "packages/.npmignore": "lvl2\n", "packages/.gitignore": "ok.txt\n", "packages/b/package.json": pkg("b"), "packages/b/.env": "", "packages/b/lvl2": "", "packages/b/ok.txt": "" }, "packages/b"],
+    ["one package of a monorepo with a files list, which wins over the ignore files above", { "package.json": pkg("a", { workspaces: ["packages/*"] }), ".gitignore": "*.log\n.env\n", "packages/b/package.json": pkg("b", { files: ["lib", ".env"] }), "packages/b/.env": "", "packages/b/lib/x.log": "", "packages/b/y.log": "" }, "packages/b"],
     ["a folder that only lies inside a monorepo", { "package.json": pkg("a", { workspaces: ["packages/*"] }), ".gitignore": ".env\n", "other/b/package.json": pkg("b"), "other/b/.env": "" }, "other/b"],
   ])("%s", (_name, files, where) => {
     const root = join(dir(files).root, where);
@@ -158,6 +161,145 @@ describe.skipIf(!NPM_OK)(`the package holds the same files as npm's own (npm ${N
     expect(pack(root)).toEqual(["p/package.json", "package.json", "x.txt"]);
     expect(pack(join(root, "p"))).toEqual(["package.json"]);
   }, SLOW);
+});
+
+describe.skipIf(!NPM_OK)(`bundled dependencies bring their own dependencies along (npm ${NPM_VERSION})`, () => {
+  /** Built at run time, so this file holds nothing key-shaped. */
+  const KEY = `api_key = "${["zq7Fk", "29dLm", "Qx81v", "Rt3Zp"].join("")}"\n`;
+  const nothing = { scripts: { prepare: "node -e 0" } };
+  const MONO = { "../../package.json": pkg("root", { workspaces: ["packages/*"] }) };
+  const KINDS: Array<[string, object, Record<string, string | object>]> = [
+    ["a plain package", {}, {}],
+    ["a package with a prepare script", nothing, {}],
+    ["a monorepo package under a .gitignore", {}, { ...MONO, "../../.gitignore": "*.log\n.env\n" }],
+    ["a monorepo package under a .gitignore, with a prepare script", nothing, { ...MONO, "../../.gitignore": "*.log\n.env\n" }],
+    ["a monorepo package with a prepare script and no ignore file above", nothing, MONO],
+  ];
+  /** Writes the files into packages/a and links the folders in `links` (from, to). */
+  function project(files: Record<string, string | object>, links: Array<[string, string]> = []) {
+    const d = dir();
+    const root = join(d.root, "packages", "a");
+    for (const [p, text] of Object.entries(files)) d.write(join("packages", "a", p), typeof text === "string" ? text : JSON.stringify(text));
+    for (const [from, to] of links) {
+      mkdirSync(dirname(join(root, from)), { recursive: true });
+      symlinkSync(join(root, to), join(root, from), "junction");
+    }
+    return root;
+  }
+  const needs = (...names: string[]) => ({ dependencies: Object.fromEntries(names.map((n) => [n, "1.0.0"])) });
+  /** d1 needs d2 (nested in it) and @s/d3 (beside it); those need d4, which needs d1 again; two more are not installed. */
+  const TREE = {
+    "x.js": "",
+    "x.log": "",
+    ".env": "",
+    // npm accepts a byte order mark, which some Windows editors write.
+    "node_modules/d1/package.json": `\uFEFF${JSON.stringify(pkg("d1", needs("d2", "@s/d3", "gone")))}`,
+    "node_modules/d1/x.log": "",
+    "node_modules/d1/node_modules/d2/package.json": pkg("d2", { ...needs("d4"), files: ["lib"] }),
+    "node_modules/d1/node_modules/d2/lib/key.js": KEY,
+    "node_modules/d1/node_modules/d2/no.js": "",
+    "node_modules/@s/d3/package.json": pkg("@s/d3", { optionalDependencies: { d4: "1.0.0", absent: "1.0.0" }, peerDependencies: { peer: "1.0.0" } }),
+    "node_modules/@s/d3/.npmignore": "y.js\n",
+    "node_modules/@s/d3/y.js": "",
+    "node_modules/d4/package.json": pkg("d4", needs("d1")),
+    "node_modules/peer/package.json": pkg("peer"),
+    "node_modules/unused/package.json": pkg("unused"),
+  };
+  const DEEP = "node_modules/d1/node_modules/d2/lib/key.js";
+
+  describe.each(KINDS)("%s", (_kind, more, around) => {
+    it.each<[string, object]>([
+      ["named", { bundleDependencies: ["d1"], ...needs("d1", "unused") }],
+      ["bundledDependencies: true", { bundledDependencies: true, ...needs("d1") }],
+      ["a scoped one, with a files list", { bundleDependencies: ["@s/d3"], ...needs("@s/d3"), files: ["*.js"] }],
+    ])("nested, beside each other, in a circle, or missing: %s", async (_name, manifest) => {
+      const root = project({ "package.json": pkg("a", { ...manifest, ...more }), ...TREE, ...around });
+      const expected = plainPack(root);
+      expect(expected).toContain(DEEP);
+      expect(pack(root)).toEqual(expected);
+      let out = "";
+      const code = await main([root, "--pack", "--offline"], { out: (t) => void (out += t), err: () => undefined });
+      expect(out).toContain(`${DEEP}:1 `);
+      expect(code).toBe(1);
+    }, SLOW);
+
+    it("links the way pnpm makes them", () => {
+      const store = "node_modules/.pnpm";
+      const root = project(
+        {
+          "package.json": pkg("a", { bundleDependencies: ["e1", "e2"], ...needs("e1", "e2"), ...more }),
+          // Two packages that need the same linked one.
+          "node_modules/e1/package.json": pkg("e1", needs("d1")),
+          "node_modules/e2/package.json": pkg("e2", needs("d1")),
+          [`${store}/d1@1/node_modules/d1/package.json`]: pkg("d1", needs("d2")),
+          [`${store}/d2@1/node_modules/d2/package.json`]: pkg("d2", needs("d1")),
+          [`${store}/d2@1/node_modules/d2/key.js`]: KEY,
+          ...around,
+        },
+        [
+          ["node_modules/d1", `${store}/d1@1/node_modules/d1`],
+          [`${store}/d1@1/node_modules/d2`, `${store}/d2@1/node_modules/d2`],
+          [`${store}/d2@1/node_modules/d1`, `${store}/d1@1/node_modules/d1`],
+        ],
+      );
+      const expected = plainPack(root);
+      expect(expected.some((f) => f.endsWith("key.js"))).toBe(true);
+      expect(pack(root)).toEqual(expected);
+    }, SLOW);
+
+    it("a program or folder of its own that lies in a node_modules folder", () => {
+      const root = project({
+        "package.json": pkg("a", { bin: { a: "node_modules/tool/cli.js" }, ...more }),
+        "node_modules/tool/cli.js": "",
+        "node_modules/tool/other.js": "",
+        "lib/node_modules/z/i.js": KEY,
+        ...around,
+      });
+      expect(pack(root)).toEqual(plainPack(root));
+    }, SLOW);
+  });
+
+  it.each(KINDS.slice(2))("%s: a neighbour that is linked in, and what the monorepo's top holds", (_kind, more, around) => {
+    const root = project(
+      {
+        "package.json": pkg("a", { bundleDependencies: ["b", "top"], dependencies: { b: "file:../b", top: "1.0.0" }, ...more }),
+        "../b/package.json": pkg("b", needs("c", "top")),
+        "../b/node_modules/c/package.json": pkg("c"),
+        "../b/node_modules/c/key.js": KEY,
+        "../b/skip.log": "",
+        "../../node_modules/top/package.json": pkg("top"),
+        ...around,
+      },
+      [["node_modules/b", "../b"]],
+    );
+    // npm stores what lies outside the package under names that leave the folder. They are not written, but counted and reported.
+    const list = (tarball: string) => extractTarball(readFileSync(tarball), dir().root);
+    const [out, plain] = [dir().root, dir().root];
+    plainNpm(["pack", "--ignore-scripts", "--pack-destination", plain], root);
+    const expected = list(join(plain, readdirSync(plain)[0]!));
+    expect(expected.files).toContain("node_modules/b/package.json");
+    expect(expected.unsafe).toBeGreaterThan(0);
+    const found = list(runNpmPack(root, out)!);
+    expect(found.files.sort()).toEqual(expected.files.sort());
+    expect(found.unsafe).toBe(expected.unsafe);
+  }, SLOW);
+
+  it("gives no package, so exit code 2, when a copy would have to follow a link out of the project", async () => {
+    const outside = dir({ "package.json": pkg("d1"), "key.js": KEY }).root;
+    const root = project({ "package.json": pkg("a", { bundleDependencies: ["d1"], ...needs("d1"), ...nothing }), "node_modules/z": "" });
+    symlinkSync(outside, join(root, "node_modules", "d1"), "junction");
+    expect(pack(root)).toBeNull();
+    expect(await main([root, "--pack", "--offline"], { out: () => undefined, err: () => undefined })).toBe(2);
+    expect(readdirSync(outside).sort()).toEqual(["key.js", "package.json"]);
+  }, SLOW);
+});
+
+describe("a project that is too large to copy", () => {
+  it("gives no package, so exit code 2, instead of one with files missing", () => {
+    const root = dir({ "package.json": pkg("a", { scripts: { prepare: "node -e 0" } }), "big.bin": "" }).root;
+    truncateSync(join(root, "big.bin"), 257 * 1024 * 1024);
+    expect(runNpmPack(root, dir().root)).toBeNull();
+  }, 60_000);
 });
 
 describe("workspaceRoot", () => {

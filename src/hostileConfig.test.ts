@@ -267,6 +267,75 @@ describe("web settings in the scanned repository's config", () => {
   }, SLOW);
 });
 
+describe("ignore and attribute files that the scanned repository's config names", () => {
+  const KEY = `api_key = "${["zq7Fk", "29dLm", "Qx81v", "Rt3Zp"].join("")}"\n`;
+  const scan = async (root: string) => {
+    let out = "";
+    const code = await main([root, "--offline"], { out: (t) => void (out += t), err: () => undefined });
+    return { code, out };
+  };
+  /** A home folder without git settings, so only what a test puts there counts. */
+  function home(files: Record<string, string> = {}) {
+    const dir = makeDir("lg-home-");
+    for (const [path, text] of Object.entries(files)) dir.write(path, text);
+    vi.stubEnv("HOME", dir.root);
+    vi.stubEnv("USERPROFILE", dir.root);
+    vi.stubEnv("XDG_CONFIG_HOME", undefined);
+    vi.stubEnv("GIT_CONFIG_GLOBAL", undefined);
+    return dir;
+  }
+
+  it.each(["set directly", "set in an included file"])("cannot hide a file from the scan: %s", async (how) => {
+    const repo = makeRepo();
+    const own = home();
+    const other = makeDir("lg-other-");
+    try {
+      repo.commit("one", { "old.txt": KEY });
+      repo.commit("two", { "old.txt": "clean\n" });
+      repo.write("new.txt", KEY);
+      other.write("ignore", "new.txt\n");
+      other.write("attributes", "* -diff\n");
+      other.write("config", `[core]\n\texcludesFile = ${slashes(join(other.root, "ignore"))}\n\tattributesFile = ${slashes(join(other.root, "attributes"))}\n`);
+      if (how === "set directly") writeFileSync(join(repo.root, ".git", "config"), readFileSync(join(repo.root, ".git", "config"), "utf8") + readFileSync(join(other.root, "config"), "utf8"));
+      else repo.git("config", "include.path", slashes(join(other.root, "config")));
+      // Control: plain git does use both files.
+      expect(repo.git("ls-files", "--others", "--exclude-standard")).not.toContain("new.txt");
+      expect(repo.git("log", "-p", "--", "old.txt")).toContain("Binary files");
+      const r = await scan(repo.root);
+      expect(r.out).toContain("new.txt:1 ");
+      expect(r.out).toMatch(/old\.txt:1 secret in history/);
+      expect(r.out).not.toContain("history incomplete");
+      expect(r.code).toBe(1);
+    } finally {
+      repo.cleanup();
+      own.cleanup();
+      other.cleanup();
+    }
+  }, SLOW);
+
+  it.each<[string, Record<string, string>, string | undefined]>([
+    ["core.excludesFile in the global config", { ".gitconfig": "[core]\n\texcludesFile = ~/my ignore\n", "my ignore": "notes.txt\n" }, undefined],
+    ["the default file in the home folder", { ".config/git/ignore": "notes.txt\n" }, undefined],
+    ["the default file under XDG_CONFIG_HOME", { "xdg/git/ignore": "notes.txt\n" }, "xdg"],
+  ])("the user's own ignore file still counts: %s", async (_name, files, xdg) => {
+    const repo = makeRepo();
+    const own = home(files);
+    try {
+      if (xdg !== undefined) vi.stubEnv("XDG_CONFIG_HOME", join(own.root, xdg));
+      repo.commit("one", { "a.txt": "x\n" });
+      repo.write("notes.txt", KEY);
+      repo.write("seen.txt", KEY);
+      repo.git("config", "core.excludesFile", "/nowhere");
+      const r = await scan(repo.root);
+      expect(r.out).toContain("seen.txt:1 ");
+      expect(r.out).not.toContain("notes.txt");
+    } finally {
+      repo.cleanup();
+      own.cleanup();
+    }
+  }, SLOW);
+});
+
 describe("a partial clone", () => {
   /** A clone without file contents, whose config starts `touch` when git fetches the missing ones. */
   function partial() {

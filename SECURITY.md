@@ -12,7 +12,7 @@ Only the latest 0.x release is supported. Fixes go into a new release; older one
 
 ## What counts as a vulnerability
 
-launch-guard's central promise is that it never prints private data: no part of a secret, no value from your private list, no author, email, commit message or branch name, and no path text taken from the private list. It never edits files in your repository, rewrites history or pushes. Its only network use is a read-only `git ls-remote` against your configured remotes (skipped with `--offline`), and the only file it writes is the template from `--init-list`. It never starts a program that the scanned repository provides or names; the programs it starts are your own `git`, `npm` (for `--pack`) and `ssh` (for a remote you configured).
+launch-guard's central promise is that it never prints private data: no part of a secret, no value from your private list, no author, email, commit message or branch name, and no path text taken from the private list. It never edits files in your repository, rewrites history or pushes. Its only network use is a read-only `git ls-remote` against your configured remotes (skipped with `--offline`), and the only file it writes is the template from `--init-list` (`--pack` also uses temporary folders). One exception: a `.git` folder made by someone else can point git to a file elsewhere, on Windows also on a network path; see "Scanning a repository you do not trust" in the README. It never starts a program that the scanned repository provides or names; the programs it starts are your own `git`, `npm` (for `--pack`) and `ssh` (for a remote you configured).
 
 Anything that breaks that promise is a security bug, even if it looks small. For example:
 
