@@ -89,7 +89,9 @@ describe.skipIf(!NPM_OK || BASH === null)(`the Action's step, run for real (npm 
       const path = decodeURIComponent(q.url ?? "");
       asked.push(path);
       if (path.includes("/-/")) return void r.writeHead(404).end();
-      const [, side, version] = /^\/(good|evil)\/.*?(?:([\d.]+)\.tgz)?$/.exec(path) ?? [];
+      // /good/@voyageurworks/launch-guard-pack is the list of versions, /good/0.9.1.tgz a package.
+      const side = path.startsWith("/good/") ? "good" : "evil";
+      const version = path.endsWith(".tgz") ? path.slice(side.length + 2, -".tgz".length) : undefined;
       if (version !== undefined) return void r.end(side === "good" && version === "0.9.1" ? real(version) : wrong(version));
       const versions = Object.fromEntries(
         ["0.9.0", "0.9.1", "1.0.0"].map((v) => [v, { name: NAME, version: v, bin: { "launch-guard": "main.mjs" }, dist: { tarball: `${url}/${side}/${v}.tgz` } }]),
