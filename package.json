@@ -1,7 +1,7 @@
 {
   "name": "@voyageurworks/launch-guard-pack",
-  "version": "0.2.6",
-  "description": "Scan a private git repo or the npm package you are about to publish, and report secrets, personal details, restricted terms and reachable old commits without printing private data.",
+  "version": "0.2.7",
+  "description": "Check a git repo before you make it public, or an npm package before you publish it: secrets, personal details, emails in commits and old commits that stay reachable, without printing private data.",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/voyageurworks/launch-guard-pack.git" },
   "homepage": "https://github.com/voyageurworks/launch-guard-pack#readme",
@@ -36,7 +36,12 @@
     "pre-push",
     "npm-pack",
     "npm-publish",
-    "ai-agents"
+    "ai-agents",
+    "secret-scanner",
+    "publish",
+    "preflight",
+    "privacy",
+    "cli"
   ],
   "scripts": {
     "build": "tsc -p . && node scripts/build-skill.mjs",

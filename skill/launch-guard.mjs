@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 
 // dist/cli.js
-import { execFileSync as execFileSync5 } from "node:child_process";
-import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync3, realpathSync as realpathSync3, statSync as statSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename as basename2, dirname as dirname2, join as join10, resolve as resolve3 } from "node:path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync4, readdirSync as readdirSync4, realpathSync as realpathSync4, statSync as statSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { basename as basename2, dirname as dirname4, join as join11, resolve as resolve7 } from "node:path";
 
 // dist/denylist.js
 import { readFileSync } from "node:fs";
@@ -26,9 +25,9 @@ function loadDenyList(file) {
     const entry = i + 1;
     if (line.trim() === "" || line.startsWith("#"))
       return;
-    const sep2 = line.indexOf("|");
-    const kind = sep2 < 0 ? "" : line.slice(0, sep2).trim();
-    const source = sep2 < 0 ? "" : line.slice(sep2 + 1);
+    const sep5 = line.indexOf("|");
+    const kind = sep5 < 0 ? "" : line.slice(0, sep5).trim();
+    const source = sep5 < 0 ? "" : line.slice(sep5 + 1);
     if (kind !== "personal" && kind !== "restricted" || source === "") {
       invalid.push(entry);
       return;
@@ -83,15 +82,138 @@ function displayPath(p, entries) {
   return out + text.slice(at);
 }
 
+// dist/files.js
+import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
+import { basename, join as join2 } from "node:path";
+
+// dist/git.js
+import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { delimiter, isAbsolute, relative, resolve, sep } from "node:path";
+
 // dist/gitTimeouts.js
 var GIT_QUICK_TIMEOUT_MS = 6e4;
 var GIT_HEAVY_TIMEOUT_MS = 12e4;
 var isTimeout = (err) => err?.code === "ETIMEDOUT";
 
+// dist/git.js
+var WINDOWS = process.platform === "win32";
+function hardenProcess() {
+  process.env.NoDefaultCurrentDirectoryInExePath = "1";
+}
+var real = (p) => {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return resolve(p);
+  }
+};
+function isInside(folder, parent) {
+  const way = relative(parent, folder);
+  return way !== ".." && !way.startsWith(`..${sep}`) && !isAbsolute(way);
+}
+function trustedPath(value, root, home = homedir2()) {
+  const entries = WINDOWS ? value.match(/(?:"[^"]*(?:"|$)|[^;])+/g) ?? [] : value.split(delimiter);
+  const roots = isInside(home, root) || isInside(real(home), real(root)) ? [] : [resolve(root), real(root)];
+  const kept = entries.filter((entry) => {
+    const folder = WINDOWS ? entry.replace(/"/g, "").replace(/^[\\/]{2}[?.][\\/](?:UNC(?=[\\/])|(?=[a-z]:))/i, (p) => /UNC$/i.test(p) ? "\\" : "") : entry;
+    if (WINDOWS ? !/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(folder) : !isAbsolute(folder))
+      return false;
+    if (/[\\/]node_modules[\\/]+\.bin[\\/]*$/i.test(folder))
+      return false;
+    return !roots.some((r) => isInside(resolve(folder), r) || isInside(real(folder), r));
+  });
+  return kept.length === 0 && !WINDOWS ? "/dev/null" : kept.join(delimiter);
+}
+function safeEnv(root, extra = {}) {
+  hardenProcess();
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (WINDOWS ? key.toLowerCase() === "path" : key === "PATH")
+      env[key] = trustedPath(env[key] ?? "", root);
+  }
+  return { ...env, ...extra };
+}
+var SAFE_OPTIONS = [
+  "--no-pager",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.askPass=",
+  "-c",
+  "credential.helper=",
+  "-c",
+  "http.saveCookies=false",
+  "-c",
+  "log.showSignature=false",
+  "-c",
+  "diff.submodule=short",
+  "-c",
+  "protocol.ext.allow=never",
+  "-c",
+  "core.quotePath=false",
+  "-c",
+  "i18n.logOutputEncoding=UTF-8"
+];
+var SAFE_ENV = {
+  // A partial clone fetches missing objects by itself, with programs its config names. Git before 2.45 does not know the first
+  // setting; the second one refuses every way of fetching, so those versions fail as well instead of connecting.
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_ALLOW_PROTOCOL: "none",
+  // Replacement objects and grafts show another history than the one that is stored and published.
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: "/dev/null",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_TERMINAL_PROMPT: "0",
+  // Messages in English, so "dubious ownership" is recognised.
+  LC_ALL: "C"
+};
+var userFiles = /* @__PURE__ */ new Map();
+function userFileOptions(root) {
+  const known = userFiles.get(root);
+  if (known !== void 0)
+    return known;
+  const base = process.env.XDG_CONFIG_HOME || (WINDOWS || process.env.HOME ? "~/.config" : "");
+  const files = /* @__PURE__ */ new Map([["core.excludesfile", base && `${base}/git/ignore`], ["core.attributesfile", base && `${base}/git/attributes`]]);
+  let options = [];
+  const asOptions = () => [...files].flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+  try {
+    const out = runGit(root, ["config", "--includes", "--show-scope", "-z", "--get-regexp", "^core\\.(excludes|attributes)file$"], [], {}).toString("utf8");
+    const fields = out.split("\0");
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const [key, value] = fields[i + 1].split("\n", 2);
+      if (value !== void 0 && ["system", "global", "command"].includes(fields[i]))
+        files.set(key, value);
+    }
+    options = asOptions();
+  } catch (err) {
+    if (err.status === 1)
+      options = asOptions();
+  }
+  userFiles.set(root, options);
+  return options;
+}
+function gitBytes(root, args, options = {}) {
+  return runGit(root, args, userFileOptions(root), options);
+}
+function runGit(root, args, more, options) {
+  return execFileSync("git", [...SAFE_OPTIONS, ...more, ...args], {
+    cwd: options.cwd ?? root,
+    env: safeEnv(root, { ...SAFE_ENV, ...options.env }),
+    maxBuffer: options.maxBuffer ?? 256 * 1024 * 1024,
+    timeout: options.timeout ?? GIT_QUICK_TIMEOUT_MS,
+    ...options.input === void 0 ? {} : { input: options.input },
+    stdio: [options.input === void 0 ? "ignore" : "pipe", "pipe", options.keepErrors ? "pipe" : "ignore"]
+  });
+}
+function git(root, args, options = {}) {
+  return gitBytes(root, args, options).toString("utf8");
+}
+
 // dist/files.js
-import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
-import { basename, join as join2 } from "node:path";
 var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist"]);
 var MAX_BYTES = 1024 * 1024;
 var MAX_NOTEBOOK_BYTES = 10 * 1024 * 1024;
@@ -116,13 +238,7 @@ function gitPaths(root) {
   if (!existsSync(join2(root, ".git")))
     return null;
   try {
-    const out = execFileSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 256 * 1024 * 1024,
-      timeout: GIT_QUICK_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"]
-    });
+    const out = git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
     return [...new Set(out.split("\0").filter((p) => p !== ""))];
   } catch {
     return null;
@@ -192,15 +308,15 @@ function listRepoFiles(root, neverOpen, options = {}) {
 // dist/explain.js
 var EXPLAIN = {
   "secret format": "A string shaped like a known key or token\nWhat to do: Remove it from the file, then treat the key as exposed and replace it at its provider",
-  "secret near keyword": "A long random-looking value next to a word like key, token or password\nWhat to do: Check the line yourself; remove it, or mark it allowed if it is harmless (see below)",
+  "secret near keyword": "A long random-looking value next to a word like key, token or password\nWhat to do: Check the line yourself; remove it, or if it is harmless put `launch-guard-allow: <reason>` in a comment on that line or the line above",
   "personal detail": "A `personal` entry from your list matches in a file\nWhat to do: Edit the line yourself",
   "restricted term": "A `restricted` entry from your list matches in a file\nWhat to do: Edit the line yourself",
   "path matches list": "A file or folder name matches your list (shown as `[redacted]`)\nWhat to do: Rename it",
   "tracked env file": "A `.env` file is tracked by git (its contents are never read)\nWhat to do: Stop tracking it and keep it out of the repo; replace any secrets in it",
   "list inside repo": "Your private list is inside the folder being scanned\nWhat to do: Move it out of the repo",
-  "secret in history": "A secret appears in an old version of a file\nWhat to do: See the note on history below",
-  "term in history": "A list entry appears in an old commit, message, author or ref name\nWhat to do: See the note on history below",
-  "author email in commits": "Commits on a branch or tag carry an author or committer email that is not a no-reply address (GitHub's, or any `noreply@`) or a reserved example address. Anyone can read it once the repository is public. Only the counts are shown\nWhat to do: `git log --all --format=%ae%n%ce` lists them on your own screen. If one should not be public, turn on \"Keep my email addresses private\" in GitHub's email settings, set `git config user.email` to your no-reply address, and publish from a fresh repository",
+  "secret in history": "A secret appears in an old version of a file\nWhat to do: Replace the key at its provider first: deleting the line is not enough, because old commits keep it. If the repository was never public, publish from a fresh repository with no old history. If it already is, treat the key as read by others, whatever you do to the history",
+  "term in history": "A list entry appears in an old commit, message, author or ref name\nWhat to do: Deleting the line is not enough, because old commits, messages and names keep it. If the repository was never public, publish from a fresh repository with no old history. If it already is, a rewrite removes it from the branches and tags you push again, not from copies others made",
+  "author email in commits": 'Commits on a branch or tag carry an email, as author or committer or in a `Co-authored-by` or `Signed-off-by` line, that is not a no-reply address (GitHub\'s, or any `noreply@`) or a reserved example address. Anyone can read it once the repository is public. Only the counts are shown. Not counted: the address of the person who made an annotated tag, and addresses elsewhere in a message\nWhat to do: `git log --all --format="%ae%n%ce%n%B"` lists them on your own screen (tags: `git for-each-ref refs/tags --format="%(taggeremail)"`). If one should not be public, turn on "Keep my email addresses private" in GitHub\'s email settings, set `git config user.email` to your no-reply address, and publish from a fresh repository',
   "history incomplete": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
   "no commits": "The tool could not look at part of the history\nWhat to do: Informational; the check for that part did not run",
   "recommend a fresh repository": "A rewrite leftover (`refs/original`) or a hidden pull-request ref on a remote would stay reachable\nWhat to do: Publish from a brand-new repository with no old history",
@@ -222,15 +338,16 @@ var EXPLAIN = {
   "nested repository not scanned": "An untracked folder inside the repository is itself a git repository. Its files and history are not part of this scan, and a plain `git add` would not publish them\nWhat to do: Scan it on its own, or keep it out of the folder you publish",
   "agent folder in package": "`--pack`: the tarball would contain an assistant folder, a `settings.local.json`, a session file or an instruction file\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`, then pack again",
   "agent file in package": "`--pack`: the tarball would contain an assistant folder, a `settings.local.json`, a session file or an instruction file\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`, then pack again",
-  "env file in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Exclude it as above; treat anything secret in it as exposed",
-  ".npmrc in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Exclude it as above; treat anything secret in it as exposed",
-  "git data in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Exclude it as above; treat anything secret in it as exposed",
+  "env file in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`; treat anything secret in it as exposed",
+  ".npmrc in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`; treat anything secret in it as exposed",
+  "git data in package": "`--pack`: the tarball would contain an `.env*` file, an `.npmrc` or a `.git` folder (contents are never read)\nWhat to do: Keep it out with a `files` list in `package.json` or an `.npmignore`; treat anything secret in it as exposed",
   "private key file in package": "`--pack`: a key bundle or a `.pem`/`.key` file would ship\nWhat to do: Remove a private key and replace it; check that a certificate is meant to be public",
   "key or certificate file in package": "`--pack`: a key bundle or a `.pem`/`.key` file would ship\nWhat to do: Remove a private key and replace it; check that a certificate is meant to be public",
   "source map with sources": "`--pack`: a `.map` file would ship with your source text inside, or is not valid JSON\nWhat to do: Turn off `sourcesContent` or do not publish maps",
   "source map in package": "`--pack`: a `.map` file would ship with your source text inside, or is not valid JSON\nWhat to do: Turn off `sourcesContent` or do not publish maps",
   "no files list in package": "`--pack`: `package.json` has no `files` list and the source folder has no `.npmignore`\nWhat to do: Add a `files` list so only what you name ships",
   "install script in package": "`--pack`: an `install`, `preinstall` or `postinstall` script runs on every consumer's machine\nWhat to do: Check that you mean it",
+  "program file missing from package": "`--pack`: a file that `bin` or `main` names would not ship. Without the `bin` file the command does not start; without the `main` file, loading the package by its name fails. Usually the build did not run first\nWhat to do: Build first, then run `--pack` again; check the `files` list. If nobody loads the package by its name, delete the left-over `main`",
   "unsafe path in package": "`--pack`: the tarball held a link (not created) or a name that could leave the folder (not written)\nWhat to do: Look at how the package is built",
   "link in package": "`--pack`: the tarball held a link (not created) or a name that could leave the folder (not written)\nWhat to do: Look at how the package is built",
   "packed without running scripts": "`--pack` notes: scripts did not run, git history is not in a package, and how many files and bytes would ship\nWhat to do: Informational",
@@ -243,16 +360,17 @@ function explainLabel(label) {
 
 // dist/pack/build.js
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync, mkdtempSync, readFileSync as readFileSync2, readdirSync as readdirSync2, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync, mkdtempSync, readFileSync as readFileSync2, readdirSync as readdirSync2, realpathSync as realpathSync2, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join3 } from "node:path";
+import { dirname, join as join3, relative as relative2, resolve as resolve2, sep as sep2 } from "node:path";
 var NPM_PACK_TIMEOUT_MS = 12e4;
 var PACK_SCRIPTS = ["prepublish", "prepublishOnly", "prepack", "prepare", "postpack", "publish", "postpublish"];
 var COPY_MAX_FILES = 5e4;
 var COPY_MAX_BYTES = 256 * 1024 * 1024;
 function readManifest(cwd) {
   try {
-    const parsed = JSON.parse(readFileSync2(join3(cwd, "package.json"), "utf8"));
+    const parsed = JSON.parse(readFileSync2(join3(cwd, "package.json"), "utf8").replace(/^\uFEFF/, ""));
     return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
@@ -262,44 +380,108 @@ function definesPackScripts(manifest) {
   const scripts = manifest.scripts;
   return typeof scripts === "object" && scripts !== null && PACK_SCRIPTS.some((k) => k in scripts);
 }
-function copySanitized(src, dst, manifest) {
+function namedByWorkspaces(workspaces, path) {
+  const patterns = Array.isArray(workspaces) ? workspaces : workspaces?.packages;
+  if (!Array.isArray(patterns) || path.split("/").some((part) => part.startsWith(".") || part === "node_modules"))
+    return false;
+  let named = false;
+  for (const given of patterns) {
+    if (typeof given !== "string")
+      continue;
+    const pattern = given.replace(/^!/, "").replace(/^(?:\.?\/)+/, "").replace(/\/+$/, "");
+    if (!/^[\w@.*/-]+$/.test(pattern)) {
+      if (given.startsWith("!"))
+        return false;
+      continue;
+    }
+    const source = pattern.split("/").map((part) => part === "**" ? "(?:[^/]+/)*" : `${part.replace(/[\\^$.|?+()[\]{}-]/g, "\\$&").replace(/\*+/g, "[^/]*")}/`).join("");
+    if (new RegExp(`^${source}$`).test(`${path}/`))
+      named = !given.startsWith("!");
+  }
+  return named;
+}
+function workspaceRoot(project) {
+  for (let dir = dirname(resolve2(project)); ; dir = dirname(dir)) {
+    if (namedByWorkspaces(readManifest(dir)?.workspaces, relative2(dir, resolve2(project)).split(sep2).join("/")))
+      return dir;
+    if (dir === dirname(dir))
+      return null;
+  }
+}
+var IGNORE_FILES = [".npmignore", ".gitignore"];
+var STEP = `lg-${randomUUID()}`;
+function foldersAbove(top, project) {
+  const folders = [];
+  for (let dir = dirname(project); ; dir = dirname(dir)) {
+    folders.unshift(dir);
+    if (dir === top)
+      return folders;
+  }
+}
+var contains = (folder, path) => path === folder || path.startsWith(folder.endsWith(sep2) ? folder : folder + sep2);
+function bundledNames(manifest, isProject) {
+  const keys = (value) => typeof value === "object" && value !== null ? Object.keys(value) : [];
+  const needed = [...keys(manifest.dependencies), ...keys(manifest.optionalDependencies)];
+  const names = !isProject ? needed : [manifest.bundleDependencies, manifest.bundledDependencies].flatMap((b) => b === true ? needed : Array.isArray(b) ? b.filter((n) => typeof n === "string") : keys(b));
+  return names.filter((name) => /^(?:@[^\\/]+\/)?[^.\\/][^\\/]*$/.test(name));
+}
+function copyProject(project, top, copyTop, manifest) {
+  const steps = relative2(top, project).split(sep2);
+  const place = (path) => {
+    let same = top !== project;
+    return join3(copyTop, ...relative2(top, path).split(sep2).map((part, i) => (same &&= part === steps[i]) ? STEP : part));
+  };
   let files = 0;
   let bytes = 0;
-  const walk = (rel) => {
-    for (const entry of readdirSync2(join3(src, rel), { withFileTypes: true })) {
-      if (entry.name === ".git" || entry.name === "node_modules")
+  const copyFolder = (from, skip) => {
+    mkdirSync(place(from), { recursive: true });
+    for (const name of readdirSync2(from)) {
+      if (skip.includes(name))
         continue;
-      const path = rel ? `${rel}/${entry.name}` : entry.name;
-      const st = lstatSync2(join3(src, path));
-      if (st.isSymbolicLink())
-        continue;
+      const path = join3(from, name);
+      const st = lstatSync2(path);
       if (st.isDirectory()) {
-        mkdirSync(join3(dst, path));
-        if (!walk(path))
+        if (!copyFolder(path, []))
           return false;
       } else if (st.isFile()) {
         files++;
         bytes += st.size;
         if (files > COPY_MAX_FILES || bytes > COPY_MAX_BYTES)
           return false;
-        copyFileSync(join3(src, path), join3(dst, path));
+        copyFileSync(path, place(path));
       }
     }
     return true;
   };
-  if (!walk(""))
-    return false;
+  const seen = /* @__PURE__ */ new Set([project]);
+  for (const from of seen) {
+    const own = from === project ? manifest : readManifest(from) ?? {};
+    const named = JSON.stringify([own.main, own.browser, own.bin, own.directories]);
+    if (!copyFolder(from, [".git", "node_modules"].filter((name) => !named.includes(name))))
+      return false;
+    for (const name of bundledNames(own, from === project)) {
+      for (let dir = from; ; dir = dirname(dir)) {
+        const path = join3(dir, "node_modules", name);
+        if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) {
+          const real3 = realpathSync2(path);
+          if (real3 !== path) {
+            if (!contains(top, real3) || real3 !== project && contains(real3, project))
+              return false;
+            mkdirSync(dirname(place(path)), { recursive: true });
+            if (!lstatSync2(place(path), { throwIfNoEntry: false }))
+              symlinkSync(place(real3), place(path), "junction");
+          }
+          seen.add(real3);
+        }
+        if (contains(dir, project))
+          break;
+      }
+    }
+  }
   const scripts = { ...manifest.scripts };
   for (const key of PACK_SCRIPTS)
     delete scripts[key];
-  writeFileSync(join3(dst, "package.json"), JSON.stringify({ ...manifest, scripts }, null, 2) + "\n");
-  const modules = join3(src, "node_modules");
-  if (existsSync2(modules)) {
-    try {
-      symlinkSync(realpathSync(modules), join3(dst, "node_modules"), "junction");
-    } catch {
-    }
-  }
+  writeFileSync(join3(place(project), "package.json"), JSON.stringify({ ...manifest, scripts }, null, 2) + "\n");
   return true;
 }
 function runNpmPack(cwd, destDir, timeoutMs = NPM_PACK_TIMEOUT_MS) {
@@ -308,48 +490,74 @@ function runNpmPack(cwd, destDir, timeoutMs = NPM_PACK_TIMEOUT_MS) {
       return null;
     if (!statSync(join3(cwd, "package.json")).isFile())
       return null;
+    cwd = realpathSync2(cwd);
   } catch {
     return null;
   }
   const manifest = readManifest(cwd);
   if (manifest === null)
     return null;
-  let copy = null;
+  let work = null;
   try {
-    let packCwd = cwd;
-    if (definesPackScripts(manifest)) {
-      copy = mkdtempSync(join3(tmpdir(), "lg-packsrc-"));
-      if (!copySanitized(cwd, copy, manifest))
-        return null;
-      packCwd = copy;
+    work = realpathSync2(mkdtempSync(join3(tmpdir(), "lg-packsrc-")));
+    const start = join3(work, "empty");
+    mkdirSync(start);
+    const top = workspaceRoot(cwd);
+    const above = top === null ? [] : foldersAbove(top, cwd);
+    const ignoredFromAbove = !Array.isArray(manifest.files) && above.some((dir) => IGNORE_FILES.some((name) => existsSync2(join3(dir, name))));
+    if (!ignoredFromAbove && !definesPackScripts(manifest) && !/[#%]/.test(cwd)) {
+      writeFileSync(join3(start, "package.json"), "{}\n");
+      return spawnPack(start, cwd, destDir, timeoutMs, cwd);
     }
-    return spawnPack(packCwd, destDir, timeoutMs);
+    const workspace = above.map(() => STEP).join("/");
+    const copyTop = top === null ? join3(work, "copy") : start;
+    if (!copyProject(cwd, top ?? cwd, copyTop, manifest))
+      return null;
+    above.forEach((dir, depth) => {
+      for (const name of IGNORE_FILES)
+        if (existsSync2(join3(dir, name)))
+          copyFileSync(join3(dir, name), join3(start, ...above.slice(0, depth).map(() => STEP), name));
+    });
+    writeFileSync(join3(start, "package.json"), JSON.stringify(top === null ? {} : { name: "start", private: true, workspaces: [workspace] }));
+    return spawnPack(start, top === null ? copyTop : null, destDir, timeoutMs, cwd, workspace);
   } catch {
     return null;
   } finally {
-    if (copy !== null)
-      rmSync(copy, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (work !== null)
+      rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
-function spawnPack(cwd, destDir, timeoutMs) {
-  const args = ["pack", "--ignore-scripts", "--pack-destination", destDir];
-  const windows = process.platform === "win32";
-  const command = windows ? process.env.ComSpec ?? "cmd.exe" : "npm";
-  const argv = windows ? ["/d", "/s", "/c", "npm", ...args] : args;
-  const result = spawnSync(command, argv, {
-    cwd,
-    timeout: timeoutMs,
-    stdio: ["ignore", "ignore", "ignore"],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      npm_config_ignore_scripts: "true",
-      npm_config_update_notifier: "false",
-      npm_config_audit: "false",
-      npm_config_fund: "false",
-      npm_config_logs_max: "0"
-    }
+function npmEnv(project) {
+  const inherited = Object.keys(process.env).filter((key) => /^npm_/i.test(key));
+  return safeEnv(project, {
+    ...Object.fromEntries(inherited.map((key) => [key, void 0])),
+    npm_config_ignore_scripts: "true",
+    npm_config_offline: "true",
+    npm_config_update_notifier: "false",
+    npm_config_audit: "false",
+    npm_config_fund: "false",
+    npm_config_logs_max: "0",
+    COREPACK_ENABLE_PROJECT_SPEC: "0",
+    COREPACK_ENV_FILE: "0",
+    COREPACK_ENABLE_NETWORK: "0"
   });
+}
+function spawnPack(start, path, destDir, timeout, project, workspace = "") {
+  const env = npmEnv(project);
+  const which = path === null ? `--workspace=${workspace}` : "--workspaces=false";
+  const options = { cwd: start, timeout, windowsHide: true, stdio: ["ignore", "ignore", "ignore"] };
+  const spec = path === null ? null : join3(path, sep2) + ".";
+  let result;
+  if (process.platform === "win32") {
+    const line = `"npm pack ${spec === null ? "" : '"%LG_PACK_PATH%" '}--ignore-scripts ${which} --prefix . --pack-destination "%LG_PACK_OUT%""`;
+    result = spawnSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/v:off", "/s", "/c", line], {
+      ...options,
+      windowsVerbatimArguments: true,
+      env: { ...env, LG_PACK_PATH: spec ?? "", LG_PACK_OUT: resolve2(destDir) }
+    });
+  } else {
+    result = spawnSync("npm", ["pack", ...spec === null ? [] : [spec], "--ignore-scripts", which, "--prefix", ".", "--pack-destination", resolve2(destDir)], { ...options, env });
+  }
   if (result.error || result.status !== 0)
     return null;
   try {
@@ -361,12 +569,11 @@ function spawnPack(cwd, destDir, timeoutMs) {
 }
 
 // dist/pack/run.js
-import { lstatSync as lstatSync3, mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, readFileSync as readFileSync5, rmSync as rmSync2 } from "node:fs";
+import { copyFileSync as copyFileSync2, lstatSync as lstatSync3, mkdirSync as mkdirSync3, mkdtempSync as mkdtempSync2, readFileSync as readFileSync5, rmSync as rmSync2 } from "node:fs";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join7 } from "node:path";
 
 // dist/scan/basics.js
-import { execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
 import { join as join4 } from "node:path";
 
@@ -444,13 +651,7 @@ function hasProfilePath(line) {
 }
 function hasNestedRepo(root) {
   try {
-    const untracked = execFileSync2("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "--others", "--exclude-standard"], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 256 * 1024 * 1024,
-      timeout: GIT_QUICK_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"]
-    });
+    const untracked = git(root, ["ls-files", "-z", "--others", "--exclude-standard"]);
     return untracked.split("\0").some((p) => p.endsWith("/") && existsSync3(join4(root, p, ".git")));
   } catch {
     return false;
@@ -458,13 +659,7 @@ function hasNestedRepo(root) {
 }
 function hasGitlink(root) {
   try {
-    const index = execFileSync2("git", ["-c", "core.fsmonitor=false", "ls-files", "-s"], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: GIT_QUICK_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"]
-    });
+    const index = git(root, ["ls-files", "-s"]);
     return index.split(/\r?\n/).some((l) => l.startsWith("160000 "));
   } catch {
     return false;
@@ -545,8 +740,8 @@ function scanRepoBasics(root, files, lower) {
 }
 
 // dist/scan/pack.js
-import { existsSync as existsSync4, readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync4, readFileSync as readFileSync4, readdirSync as readdirSync3, statSync as statSync2 } from "node:fs";
+import { isAbsolute as isAbsolute2, join as join5, posix, relative as relative3, resolve as resolve3, sep as sep3 } from "node:path";
 var AGENT_DIRS = /* @__PURE__ */ new Set([".claude", ".codex", ".cursor", ".gemini", ".windsurf"]);
 var SSH_KEY = /^id_(?:rsa|dsa|ecdsa|ed25519)$/;
 var MAX_MAP_BYTES = 64 * 1024 * 1024;
@@ -616,6 +811,41 @@ function scanPackageFiles(root, files) {
   }
   return findings;
 }
+function shipsFile(root, target) {
+  const full = resolve3(root, target);
+  const inside = relative3(root, full);
+  if (inside === "" || inside === ".." || inside.startsWith(`..${sep3}`) || isAbsolute2(inside))
+    return false;
+  try {
+    return statSync2(full).isFile();
+  } catch {
+    return false;
+  }
+}
+var SCRIPT = /\.(?:[cm]?[jt]sx?|node|wasm|vue|svelte|coffee)$/i;
+var ASSET = /\.(?:css|scss|sass|less|styl|woff2?|ttf|otf|eot|svg|png|jpe?g|gif|webp|avif|ico|json|mdx?|markdown)$/i;
+var USUAL_TEXT = /^(?:readme|changelog|changes|history|licen[cs]e|copying|notice|security|contributing|code_of_conduct|authors)\b[^/]*$/i;
+function worksWithoutMain(root, manifest, main2) {
+  if ([manifest.style, manifest.sass].some((s) => typeof s === "string" && shipsFile(root, s)))
+    return true;
+  const name = posix.normalize(main2.replace(/\\/g, "/"));
+  if (name.includes("/"))
+    return false;
+  if (Array.isArray(manifest.files) && manifest.files.some((f) => typeof f === "string" && posix.join("/", f) === `/${name}`))
+    return false;
+  const shipped = readdirSync3(root, { recursive: true, encoding: "utf8" }).map((p) => p.replace(/\\/g, "/")).filter((p) => p !== "package.json" && !USUAL_TEXT.test(p) && !p.split("/").includes("node_modules"));
+  return shipped.some((p) => ASSET.test(p)) && !shipped.some((p) => SCRIPT.test(p));
+}
+function programFileMissing(root, manifest) {
+  const { bin, main: main2 } = manifest;
+  const bins = (typeof bin === "object" && bin !== null ? Object.values(bin) : [bin]).filter((b) => typeof b === "string" && b !== "");
+  if (bins.some((b) => !shipsFile(root, posix.join("/", b.replace(/\\/g, "/")).slice(1))))
+    return true;
+  if (typeof main2 !== "string" || main2 === "" || bins.length > 0 || manifest.exports || manifest.types || manifest.typings)
+    return false;
+  const endings = ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"];
+  return !endings.some((e) => shipsFile(root, main2 + e)) && !shipsFile(root, "index.js") && !worksWithoutMain(root, manifest, main2);
+}
 function scanPackageManifest(root, sourceRoot) {
   let manifest;
   try {
@@ -630,6 +860,8 @@ function scanPackageManifest(root, sourceRoot) {
   if (!Array.isArray(manifest.files) && !existsSync4(join5(sourceRoot, ".npmignore"))) {
     findings.push(make("warn", "package.json", "no files list in package"));
   }
+  if (programFileMissing(root, manifest))
+    findings.push(make("warn", "package.json", "program file missing from package"));
   const scripts = manifest.scripts;
   if (typeof scripts === "object" && scripts !== null) {
     const s = scripts;
@@ -660,7 +892,7 @@ function skippedNotes(files, entries) {
 
 // dist/pack/tar.js
 import { mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname, join as join6, resolve, sep } from "node:path";
+import { dirname as dirname2, join as join6, resolve as resolve4, sep as sep4 } from "node:path";
 import { gunzipSync } from "node:zlib";
 var TarError = class extends Error {
   constructor(message) {
@@ -748,7 +980,7 @@ function extractTarball(tgz, dest, options = {}) {
   } catch {
     throw new TarError("not a readable gzip archive");
   }
-  const root = resolve(dest);
+  const root = resolve4(dest);
   const files = /* @__PURE__ */ new Set();
   const links = /* @__PURE__ */ new Set();
   let unsafe = 0;
@@ -819,12 +1051,12 @@ function extractTarball(tgz, dest, options = {}) {
     if (total > maxTotalBytes)
       throw new TarError("archive is too large");
     const target = join6(root, ...clean.split("/"));
-    if (!target.startsWith(root + sep)) {
+    if (!target.startsWith(root + sep4)) {
       unsafe++;
       continue;
     }
     try {
-      mkdirSync2(dirname(target), { recursive: true });
+      mkdirSync2(dirname2(target), { recursive: true });
       writeFileSync2(target, body);
     } catch {
       unsafe++;
@@ -864,6 +1096,9 @@ function scanPackage(sourceRoot, entries, deps) {
         return { ok: false, reason: "read" };
       throw err;
     }
+    const manifest = join7(sourceRoot, "package.json");
+    if (extracted.files.includes("package.json") && lstatSync3(manifest, { throwIfNoEntry: false })?.isFile())
+      copyFileSync2(manifest, join7(pkgDir, "package.json"));
     const files = listRepoFiles(pkgDir, isEnvFile, { includeAll: true });
     const found = [
       ...deps.secrets(pkgDir, entries, files),
@@ -933,7 +1168,6 @@ function renderReport(findings) {
 }
 
 // dist/scan/history.js
-import { execFileSync as execFileSync3 } from "node:child_process";
 import { randomBytes } from "node:crypto";
 
 // dist/scan/secrets.js
@@ -1291,20 +1525,20 @@ function scanSecrets(root, entries = [], listing) {
 }
 
 // dist/scan/terms.js
-import { readFileSync as readFileSync7, realpathSync as realpathSync2 } from "node:fs";
-import { isAbsolute, join as join9, relative, resolve as resolve2 } from "node:path";
-function real(p) {
+import { readFileSync as readFileSync7, realpathSync as realpathSync3 } from "node:fs";
+import { isAbsolute as isAbsolute3, join as join9, relative as relative4, resolve as resolve5 } from "node:path";
+function real2(p) {
   try {
-    return realpathSync2(p);
+    return realpathSync3(p);
   } catch {
-    return resolve2(p);
+    return resolve5(p);
   }
 }
 function insideRepo(root, file) {
-  let rel = relative(real(root), real(file));
+  let rel = relative4(real2(root), real2(file));
   if (process.platform === "win32" && /^[a-z]:/i.test(rel))
     return null;
-  if (rel === "" || rel.startsWith("..") || isAbsolute(rel))
+  if (rel === "" || rel.startsWith("..") || isAbsolute3(rel))
     return null;
   rel = rel.replace(/\\/g, "/");
   return rel;
@@ -1376,26 +1610,13 @@ var BATCH = 100;
 var MAX_BUFFER = 256 * 1024 * 1024;
 var MAX_BINARY_CHECKS = 500;
 var BINARY_BATCH = 50;
+var MAX_PARENTS = 16;
 var SEP = "\0";
 var FULL_SHA = /^[0-9a-f]{40,64}$/;
 var SHORT_SHA = /^[0-9a-f]{4,64}$/;
-function git(root, args, maxBuffer, timeout = GIT_QUICK_TIMEOUT_MS) {
-  return execFileSync3("git", ["-c", "core.quotePath=false", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", ...args], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer,
-    timeout,
-    stdio: ["ignore", "pipe", "ignore"]
-  });
-}
-function supportsRemerge(root) {
-  try {
-    const m = /(\d+)\.(\d+)/.exec(git(root, ["version"], 1024 * 1024));
-    return m !== null && (Number(m[1]) > 2 || Number(m[1]) === 2 && Number(m[2]) >= 36);
-  } catch {
-    return false;
-  }
-}
+var UnreadHistory = class extends Error {
+};
+var git2 = (root, args, maxBuffer, timeout) => git(root, args, { maxBuffer, timeout });
 function note2(severity, label) {
   return { category: "history", severity, file: "history", line: null, label, entry: null };
 }
@@ -1425,111 +1646,209 @@ function scanText(text, where, entries, out) {
   for (const e of matchingEntries(text, entries))
     out.push(hit(where, "term in history", e.entry, null));
 }
-var RAW_LINE = /^:\d{6} \d{6} [0-9a-f]+\.* ([0-9a-f]+)\.* ([A-Z])\d*\t(.*)$/;
-function hidesText(root, blobs, maxBuffer) {
-  if (blobs.length > MAX_BINARY_CHECKS)
-    return true;
+var RAW_LINE = /^:+\d{6}(?: \d{6})+(?: [0-9a-f]+\.*)+ ([0-9a-f]+)\.* ([A-Z]+)\d*\t(.*)$/;
+var LineScanner = class {
+  where;
+  path;
+  entries;
+  out;
+  tracker = new StatementTracker();
+  previous = "";
+  constructor(where, path, entries, out) {
+    this.where = where;
+    this.path = path;
+    this.entries = entries;
+    this.out = out;
+  }
+  /** An added line. Every one goes in, so a statement is followed across it. */
+  add(text, line) {
+    const label = this.tracker.classify(text) ?? (this.path === void 0 ? null : classifyNotebookLine(this.path, text));
+    if (!isAllowed(text, this.previous)) {
+      if (label !== null)
+        this.out.push(hit(this.where, "secret in history", null, line, this.path));
+      for (const e of matchingEntries(text, this.entries))
+        this.out.push(hit(this.where, "term in history", e.entry, line));
+    }
+    this.previous = text;
+  }
+  /** An unchanged line: it keeps a statement whole, its own findings belong to older commits. */
+  context(text) {
+    this.tracker.classify(text);
+    this.previous = text;
+  }
+  removed(text) {
+    this.previous = text;
+  }
+};
+function remember(files, blob, file) {
+  const known = files.get(blob);
+  if (known)
+    known.push(file);
+  else
+    files.set(blob, [file]);
+}
+function wideTexts(bytes) {
+  const mark = bytes.subarray(0, 4).toString("hex");
+  if (mark === "fffe0000" || mark === "0000feff")
+    return "unreadable";
+  const bare = () => bytes.toString("utf8").replaceAll("\0", "");
+  if (mark.startsWith("fffe"))
+    return [bytes.toString("utf16le", 2), bare()];
+  if (mark.startsWith("feff"))
+    return [Buffer.from(bytes.subarray(2, bytes.length & ~1)).swap16().toString("utf16le"), bare()];
+  let control = 0;
+  let nul = 0;
+  for (const b of bytes) {
+    if (b === 0)
+      nul++;
+    else if (b < 32 && (b < 8 || b > 13) && b !== 27 || b === 127)
+      control++;
+  }
+  if (nul === 0 || control > (bytes.length - nul) / 100)
+    return [];
+  return [bare()];
+}
+function scanStored(root, files, entries, out, maxBuffer) {
+  let complete = files.size <= MAX_BINARY_CHECKS;
+  const blobs = [...files].slice(0, MAX_BINARY_CHECKS);
   for (let at = 0; at < blobs.length; at += BINARY_BATCH) {
-    const ids = blobs.slice(at, at + BINARY_BATCH);
-    let out;
+    const batch = blobs.slice(at, at + BINARY_BATCH);
+    let answer;
     try {
-      out = execFileSync3("git", ["-c", "core.fsmonitor=false", "cat-file", "--batch"], {
-        cwd: root,
-        input: `${ids.join("\n")}
-`,
-        maxBuffer,
-        timeout: GIT_HEAVY_TIMEOUT_MS,
-        stdio: ["pipe", "pipe", "ignore"]
-      });
-    } catch {
-      return true;
+      answer = gitBytes(root, ["cat-file", "--batch"], { input: `${batch.map(([id]) => id).join("\n")}
+`, maxBuffer, timeout: GIT_HEAVY_TIMEOUT_MS });
+    } catch (err) {
+      complete = false;
+      if (isTimeout(err))
+        break;
+      continue;
     }
     let pos = 0;
-    for (let i = 0; i < ids.length; i++) {
-      const end = out.indexOf(10, pos);
-      const head = end < 0 ? null : /^[0-9a-f]+ blob (\d+)$/.exec(out.toString("latin1", pos, end));
-      if (!head)
-        return true;
+    for (const [, places] of batch) {
+      const end = answer.indexOf(10, pos);
+      const head = end < 0 ? null : /^[0-9a-f]+ blob (\d+)$/.exec(answer.toString("latin1", pos, end));
+      if (!head) {
+        complete = false;
+        break;
+      }
       const size = Number(head[1]);
-      if (size > 0 && !out.subarray(end + 1, end + 1 + Math.min(size, 8e3)).includes(0))
-        return true;
+      const bytes = answer.subarray(end + 1, end + 1 + size);
       pos = end + 1 + size + 1;
+      const nul = bytes.includes(0);
+      if (size > 0 && !bytes.subarray(0, 8e3).includes(0) && places.some((p) => p.kind === "hidden"))
+        complete = false;
+      const texts = nul ? wideTexts(bytes) : places.some((p) => p.kind === "ref") ? [bytes.toString("utf8")] : [];
+      if (texts === "unreadable") {
+        complete = false;
+        continue;
+      }
+      for (const text of texts) {
+        const lines2 = text.split(/\r?\n/);
+        for (const { where, path } of places) {
+          const scanner = new LineScanner(where, path, entries, out);
+          lines2.forEach((line, i) => scanner.add(line, i + 1));
+        }
+      }
     }
   }
-  return false;
+  return complete;
 }
-function scanPatch(sha, patch, entries, out, binaries) {
+function scanPatch(sha, patch, entries, out, stored) {
   const blobs = /* @__PURE__ */ new Map();
+  const deleted = /* @__PURE__ */ new Set();
+  let complete = true;
   let path = null;
-  let oldLeft = 0;
+  let merged = null;
+  let oldLeft = [];
   let newLeft = 0;
   let lineNo = 0;
-  let previous = "";
-  let tracker = new StatementTracker();
+  let scanner = null;
+  const place = (p) => `${sha}:${displayPath(p, entries)}`;
+  const store = (p, kind) => {
+    const blob = blobs.get(p);
+    if (blob)
+      remember(stored, blob, { where: place(p), path: p, kind });
+    else
+      complete = false;
+  };
   for (const raw of patch) {
-    if (oldLeft > 0 || newLeft > 0) {
-      const kind = raw[0];
-      const text = raw.slice(1);
-      if (kind === "+") {
-        newLeft--;
-        const n = lineNo++;
-        const label = tracker.classify(text) ?? (path === null ? null : classifyNotebookLine(path, text));
-        if (path !== null && !isAllowed(text, previous)) {
-          if (label !== null) {
-            out.push(hit(`${sha}:${displayPath(path, entries)}`, "secret in history", null, n, path));
-          }
-          for (const e of matchingEntries(text, entries)) {
-            out.push(hit(`${sha}:${displayPath(path, entries)}`, "term in history", e.entry, n));
-          }
-        }
-      } else if (kind === "-") {
-        oldLeft--;
-      } else if (kind === " ") {
-        oldLeft--;
-        newLeft--;
-        lineNo++;
-        tracker.classify(text);
+    if (newLeft > 0 || oldLeft.some((n) => n > 0)) {
+      if (raw.startsWith("\\"))
+        continue;
+      const columns = raw.slice(0, oldLeft.length);
+      const text = raw.slice(oldLeft.length);
+      const gone = columns.includes("-");
+      oldLeft = oldLeft.map((n2, i) => columns[i] === (gone ? "-" : " ") ? n2 - 1 : n2);
+      if (gone) {
+        scanner?.removed(text);
+        continue;
       }
-      if (kind !== "\\")
-        previous = text;
+      newLeft--;
+      const n = lineNo++;
+      if (columns.includes(" "))
+        scanner?.context(text);
+      else {
+        scanner?.add(text, n);
+        if (path !== null && text.includes("\0"))
+          store(path, "shown");
+      }
       continue;
     }
     const rawLine = RAW_LINE.exec(raw);
     if (rawLine) {
-      if (rawLine[2] !== "D") {
-        let p = rawLine[3].split("	").pop() ?? "";
-        if (p.startsWith('"') && p.endsWith('"'))
-          p = p.slice(1, -1);
+      let p = rawLine[3].split("	").pop() ?? "";
+      if (p.startsWith('"') && p.endsWith('"'))
+        p = p.slice(1, -1);
+      if (rawLine[2].includes("D"))
+        deleted.add(p);
+      else {
         blobs.set(p, rawLine[1]);
         for (const e of matchingEntries(cleanText(p), entries)) {
-          out.push(hit(`${sha}:${displayPath(p, entries)}`, "path matches list", e.entry, null));
+          out.push(hit(place(p), "path matches list", e.entry, null));
         }
       }
-    } else if (raw.startsWith("diff --git ")) {
+    } else if (raw.startsWith("diff --")) {
       path = null;
+      merged = /^diff --(?:combined|cc) (.*)$/.exec(raw)?.[1] ?? null;
+      if (merged?.startsWith('"') && merged.endsWith('"'))
+        merged = merged.slice(1, -1);
+    } else if (raw === "Binary files differ") {
+      if (merged === null)
+        complete = false;
+      else if (!deleted.has(merged))
+        store(merged, "hidden");
     } else if (raw.startsWith("Binary files ")) {
       const shown = /^Binary files .* and ("?)b\/(.*)\1 differ$/.exec(raw);
-      const blob = shown && blobs.get(shown[2]);
-      if (blob)
-        binaries.add(blob);
+      if (shown)
+        store(shown[2], "hidden");
+      else if (!raw.endsWith(" and /dev/null differ"))
+        complete = false;
     } else if (raw.startsWith("+++ ")) {
       path = newPath(raw.slice(4));
     } else {
-      const m = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(raw);
+      const m = /^(@@+)((?: -\d+(?:,\d+)?)+) \+(\d+)(?:,(\d+))? \1/.exec(raw);
       if (m) {
-        oldLeft = m[1] === void 0 ? 1 : Number(m[1]);
-        newLeft = m[3] === void 0 ? 1 : Number(m[3]);
-        lineNo = Number(m[2]);
-        previous = "";
-        tracker = new StatementTracker();
+        oldLeft = m[2].trim().split(" ").map((range) => Number(range.split(",")[1] ?? 1));
+        newLeft = m[4] === void 0 ? 1 : Number(m[4]);
+        lineNo = Number(m[3]);
+        scanner = path === null ? null : new LineScanner(place(path), path, entries, out);
       }
     }
   }
+  return complete;
 }
+var TRAILER = /^\s*(?:co-authored-by|signed-off-by)\s*:/i;
+function trailerAddresses(line) {
+  const start = TRAILER.exec(line);
+  if (!start)
+    return [];
+  return line.slice(start[0].length).split(/[<>(),;:"\s]+/).map((word) => word.endsWith(".") ? word.slice(0, -1) : word).filter((word) => word.includes("@", 1) && !word.endsWith("@"));
+}
+var SERVICE_ADDRESSES = /* @__PURE__ */ new Set(["support@github.com", "cursoragent@cursor.com"]);
 function neutralEmail(email) {
   const address = email.trim().toLowerCase();
   const at = address.lastIndexOf("@");
-  if (at < 1)
+  if (at < 1 || SERVICE_ADDRESSES.has(address))
     return true;
   const domain = address.slice(at + 1);
   if (domain === "users.noreply.github.com" || /^(noreply|no-reply|donotreply)$/.test(address.slice(0, at)))
@@ -1539,17 +1858,19 @@ function neutralEmail(email) {
 function authorEmails(root, maxBuffer = MAX_BUFFER) {
   let text;
   try {
-    text = git(root, ["log", "--branches", "--tags", "--remotes", "--format=%ae%x00%ce"], maxBuffer);
+    text = git2(root, ["log", "--branches", "--tags", "--remotes", "-z", "--format=%ae%n%ce%n%B"], maxBuffer);
   } catch {
     return note2("info", "history incomplete");
   }
   const addresses = /* @__PURE__ */ new Set();
   let commits = 0;
-  for (const line of text.split(/\r?\n/)) {
-    const real2 = line.split(SEP).filter((email) => !neutralEmail(email));
-    if (real2.length > 0)
+  for (const record of text.split("\0")) {
+    const [author = "", committer = "", ...message] = record.split(/\r?\n/);
+    const named = message.flatMap(trailerAddresses);
+    const real3 = [author, committer, ...named].filter((email) => !neutralEmail(email));
+    if (real3.length > 0)
       commits++;
-    for (const email of real2)
+    for (const email of real3)
       addresses.add(email.trim().toLowerCase());
   }
   if (commits === 0)
@@ -1563,28 +1884,37 @@ function scanHistory(root, entries, options = {}) {
   let shallow;
   let shas;
   try {
-    shallow = git(root, ["rev-parse", "--is-shallow-repository"], maxBuffer).trim() === "true";
-    shas = git(root, ["rev-list", "--all", "--reflog"], maxBuffer).split(/\r?\n/).filter((s) => s !== "");
+    shallow = git2(root, ["rev-parse", "--is-shallow-repository"], maxBuffer).trim() === "true";
+    shas = git2(root, ["rev-list", "--all", "--reflog"], maxBuffer).split(/\r?\n/).filter((s) => s !== "");
   } catch {
-    return [note2("info", "history incomplete")];
+    throw new UnreadHistory();
   }
   if (shas.some((s) => !FULL_SHA.test(s)))
-    return [note2("info", "history incomplete")];
+    throw new UnreadHistory();
   if (shas.length === 0)
     return [note2("info", "no commits")];
   const out = [];
+  const stored = /* @__PURE__ */ new Map();
   let incomplete = shallow;
   try {
-    const refs = git(root, ["for-each-ref", "--format=%(refname)"], maxBuffer).split(/\r?\n/).filter((r) => r !== "");
-    refs.forEach((ref, i) => {
+    const format = "--format=%(refname) %(objectname) %(objecttype) %(object) %(type)";
+    const refs = git2(root, ["for-each-ref", format], maxBuffer).split(/\r?\n/).filter((r) => r !== "");
+    refs.forEach((line, i) => {
+      const [ref, id, type, taggedId, taggedType] = line.split(" ");
+      const where = `ref #${i + 1}`;
       for (const e of matchingEntries(ref, entries))
-        out.push(hit(`ref #${i + 1}`, "term in history", e.entry, null));
+        out.push(hit(where, "term in history", e.entry, null));
+      const [target, kind] = type === "tag" ? [taggedId, taggedType] : [id, type];
+      if (kind === "blob")
+        remember(stored, target, { where, kind: "ref" });
+      else if (kind !== "commit")
+        incomplete = true;
     });
   } catch {
     incomplete = true;
   }
   try {
-    const subjects = git(root, ["reflog", "show", "--all", "--format=%gs"], maxBuffer).split(/\r?\n/).filter((s) => s !== "");
+    const subjects = git2(root, ["reflog", "show", "--all", "--format=%gs"], maxBuffer).split(/\r?\n/).filter((s) => s !== "");
     subjects.forEach((subject, i) => {
       for (const e of matchingEntries(subject, entries))
         out.push(hit(`reflog #${i + 1}`, "term in history", e.entry, null));
@@ -1595,9 +1925,6 @@ function scanHistory(root, entries, options = {}) {
   const nonce = randomBytes(16).toString("hex");
   const START = `@@START-${nonce}@@`;
   const END = `@@END-${nonce}@@`;
-  const remerge = supportsRemerge(root);
-  if (!remerge)
-    incomplete = true;
   const args = (list) => [
     // Pinned so the user's own git config cannot change what is parsed (no root-commit diff, blank-line trimming, fewer context lines).
     "-c",
@@ -1615,14 +1942,14 @@ function scanHistory(root, entries, options = {}) {
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
-    ...remerge ? ["--remerge-diff"] : [],
+    "-c",
     "--src-prefix=a/",
     "--dst-prefix=b/",
-    `--format=${START}%h%x00%an%x00%ae%x00%cn%x00%ce%x00%B${END}`,
+    `--format=${START}%h%x00%an%x00%ae%x00%cn%x00%ce%x00%p%x00%B${END}`,
     ...list
   ];
   try {
-    const tags = git(root, ["for-each-ref", "refs/tags", `--format=${START}%(objecttype)%00%(taggername)%00%(taggeremail)%00%(contents)${END}`], maxBuffer);
+    const tags = git2(root, ["for-each-ref", "refs/tags", `--format=${START}%(objecttype)%00%(taggername)%00%(taggeremail)%00%(contents)${END}`], maxBuffer);
     tags.split(START).slice(1).forEach((record, i) => {
       const endAt = record.indexOf(END);
       if (endAt < 0) {
@@ -1645,11 +1972,11 @@ function scanHistory(root, entries, options = {}) {
     incomplete = true;
   }
   let timedOut = false;
-  const binaries = /* @__PURE__ */ new Set();
+  let commitsRead = 0;
   const scanBatch = (list) => {
     let text;
     try {
-      text = git(root, args(list), maxBuffer, GIT_HEAVY_TIMEOUT_MS);
+      text = git2(root, args(list), maxBuffer, GIT_HEAVY_TIMEOUT_MS);
     } catch (err) {
       if (isTimeout(err))
         timedOut = true;
@@ -1661,11 +1988,13 @@ function scanHistory(root, entries, options = {}) {
       seen++;
       const endAt = record.indexOf(END);
       const header = endAt < 0 ? [] : record.slice(0, endAt).split(SEP);
-      if (endAt < 0 || header.length < 6 || !SHORT_SHA.test(header[0])) {
+      if (endAt < 0 || header.length < 7 || !SHORT_SHA.test(header[0])) {
         bad++;
         continue;
       }
-      const [sha, an, ae, cn, ce, ...rest] = header;
+      const [sha, an, ae, cn, ce, parents, ...rest] = header;
+      if (parents.split(" ").length > MAX_PARENTS)
+        incomplete = true;
       const authorEntries = /* @__PURE__ */ new Set();
       for (const field of [an, ae, cn, ce])
         for (const e of matchingEntries(field, entries))
@@ -1673,8 +2002,10 @@ function scanHistory(root, entries, options = {}) {
       for (const entry of [...authorEntries].sort((a, b) => a - b))
         out.push(hit(`${sha}:author`, "term in history", entry, null));
       scanText(rest.join(SEP), `${sha}:message`, entries, out);
-      scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out, binaries);
+      if (!scanPatch(sha, record.slice(endAt + END.length).split(/\r?\n/), entries, out, stored))
+        incomplete = true;
     }
+    commitsRead += seen - bad;
     return bad + Math.max(0, list.length - seen);
   };
   for (let at = 0; at < shas.length; at += batchSize) {
@@ -1699,8 +2030,10 @@ function scanHistory(root, entries, options = {}) {
     if (timedOut)
       break;
   }
-  if (!incomplete)
-    incomplete = hidesText(root, [...binaries], maxBuffer);
+  if (commitsRead === 0)
+    throw new UnreadHistory();
+  if (!timedOut && !scanStored(root, stored, entries, out, maxBuffer))
+    incomplete = true;
   const seenKeys = /* @__PURE__ */ new Set();
   const unique = out.filter((f) => {
     const key = `${f.file}|${f.line}|${f.label}|${f.entry}`;
@@ -1720,19 +2053,11 @@ function scanHistory(root, entries, options = {}) {
 }
 
 // dist/scan/reachability.js
-import { execFileSync as execFileSync4 } from "node:child_process";
-var MAX_BUFFER2 = 64 * 1024 * 1024;
+import { mkdtempSync as mkdtempSync3, rmSync as rmSync3 } from "node:fs";
+import { tmpdir as tmpdir3 } from "node:os";
+import { dirname as dirname3, join as join10, resolve as resolve6 } from "node:path";
 var REMOTE_TIMEOUT_MS = 2e4;
-function git2(root, args, env, timeout = GIT_QUICK_TIMEOUT_MS) {
-  return execFileSync4("git", ["-c", "core.quotePath=false", "-c", "core.fsmonitor=false", ...args], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: MAX_BUFFER2,
-    stdio: ["ignore", "pipe", "ignore"],
-    ...env ? { env: { ...process.env, ...env } } : {},
-    timeout
-  });
-}
+var REMOTE_PROTOCOLS = ["file", "http", "https", "ssh"];
 function finding(severity, file, label) {
   return { category: "reachability", severity, file, line: null, label, entry: null };
 }
@@ -1774,7 +2099,7 @@ function userSshCommand(root) {
     return fromEnv;
   for (const scope of ["--global", "--system"]) {
     try {
-      const value = git2(root, ["config", scope, "--includes", "--get", "core.sshCommand"]).trim();
+      const value = git(root, ["config", scope, "--includes", "--get", "core.sshCommand"]).trim();
       if (value !== "")
         return value;
     } catch {
@@ -1782,18 +2107,42 @@ function userSshCommand(root) {
   }
   return "";
 }
+function remoteUrl(root, remote) {
+  const url = lines(git(root, ["config", "--get-all", `remote.${remote}.url`]))[0];
+  if (url === void 0)
+    return null;
+  const isFolder = !/^[^/]*:/.test(url) || process.platform === "win32" && /^[a-z]:/i.test(url);
+  return isFolder ? resolve6(root, url) : url;
+}
+function listRemotes(root, urls, env) {
+  const empty = mkdtempSync3(join10(tmpdir3(), "lg-remote-"));
+  try {
+    const outside = { ...env, GIT_CEILING_DIRECTORIES: dirname3(empty), GIT_DIR: void 0, GIT_WORK_TREE: void 0, GIT_COMMON_DIR: void 0, GIT_INDEX_FILE: void 0, GIT_OBJECT_DIRECTORY: void 0, GIT_PREFIX: void 0 };
+    return urls.map((url) => {
+      if (url === null)
+        return null;
+      try {
+        return git(root, ["ls-remote", "--upload-pack=git-upload-pack", "--refs", "--", url], { cwd: empty, env: outside, timeout: REMOTE_TIMEOUT_MS });
+      } catch {
+        return null;
+      }
+    });
+  } finally {
+    rmSync3(empty, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+}
 function checkReachability(root, options = {}) {
   const out = [];
   let refs;
   let current;
   let currentUnknown = false;
   try {
-    refs = lines(git2(root, ["for-each-ref", "--format=%(refname)"]));
+    refs = lines(git(root, ["for-each-ref", "--format=%(refname)"]));
   } catch {
     return [finding("info", "reachability", "history incomplete")];
   }
   try {
-    current = git2(root, ["symbolic-ref", "-q", "HEAD"]).trim() || null;
+    current = git(root, ["symbolic-ref", "-q", "HEAD"]).trim() || null;
   } catch (err) {
     current = null;
     if (isTimeout(err))
@@ -1813,7 +2162,7 @@ function checkReachability(root, options = {}) {
     }
   });
   try {
-    const fsck = lines(git2(root, ["fsck", "--unreachable", "--no-reflogs", "--no-progress"], void 0, GIT_HEAVY_TIMEOUT_MS));
+    const fsck = lines(git(root, ["fsck", "--unreachable", "--no-reflogs", "--no-progress"], { timeout: GIT_HEAVY_TIMEOUT_MS }));
     let n2 = 0;
     for (const line of fsck) {
       const type = line.split(" ")[1];
@@ -1827,7 +2176,7 @@ function checkReachability(root, options = {}) {
   }
   let remotes;
   try {
-    remotes = lines(git2(root, ["remote"]));
+    remotes = lines(git(root, ["remote"]));
   } catch {
     out.push(finding("info", "remote", "remote not checked"));
     return out;
@@ -1840,20 +2189,26 @@ function checkReachability(root, options = {}) {
     out.push(finding("info", "remote", "remote not checked"));
     return out;
   }
-  const env = remoteEnv(userSshCommand(root), process.env.GIT_SSH ?? "");
+  const allowed = process.env.GIT_ALLOW_PROTOCOL?.split(":");
+  const protocols = REMOTE_PROTOCOLS.filter((p) => allowed?.includes(p) ?? true).join(":") || "none";
+  const env = { ...remoteEnv(userSshCommand(root), process.env.GIT_SSH ?? ""), GIT_ALLOW_PROTOCOL: protocols };
+  const urls = remotes.map((remote) => {
+    try {
+      return remoteUrl(root, remote);
+    } catch {
+      return null;
+    }
+  });
   let unchecked = false;
   let n = 0;
-  for (const remote of remotes) {
-    try {
-      const listing = git2(root, ["-c", "credential.helper=", "-c", "protocol.ext.allow=never", "ls-remote", "--refs", "--", remote], env, REMOTE_TIMEOUT_MS);
-      for (const l of lines(listing)) {
-        const ref = l.split("	")[1] ?? "";
-        if (ref.startsWith("refs/pull/") || ref.startsWith("refs/merge-requests/")) {
-          out.push(finding("block", `remote ref #${++n}`, "recommend a fresh repository"));
-        }
-      }
-    } catch {
+  for (const listing of listRemotes(root, urls, env)) {
+    if (listing === null)
       unchecked = true;
+    for (const l of lines(listing ?? "")) {
+      const ref = l.split("	")[1] ?? "";
+      if (ref.startsWith("refs/pull/") || ref.startsWith("refs/merge-requests/")) {
+        out.push(finding("block", `remote ref #${++n}`, "recommend a fresh repository"));
+      }
     }
   }
   if (unchecked)
@@ -1891,7 +2246,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-      - run: npx -y ${PACKAGE} . --offline`;
+      # Started outside the checkout, so nothing in it can choose what npx runs.
+      - run: cd "$RUNNER_TEMP" && npx -y ${PACKAGE} "$GITHUB_WORKSPACE" --offline`;
 var HOOK_NPX = `#!/bin/sh
 # launch-guard pre-push hook. Save as .git/hooks/pre-push and make it executable (chmod +x).
 # A non-zero result stops the push: 1 means a blocking finding, 2 means the tool could not run.
@@ -2036,7 +2392,7 @@ var USAGE2 = [
   "Exit codes: 0 no blocking findings, 1 at least one blocking finding, 2 usage or setup problem.",
   ""
 ].join("\n");
-var VERSION = "0.2.6";
+var VERSION = "0.2.7";
 var HINT = "Usage: launch-guard setup | launch-guard [path] [--list <file>] [--offline] [--json] [--pack] [--fail-on <block|warn>] [--init-list [file]] [--print-hook] [--explain <label>] [--help]\n";
 var FAIL_LABEL = `launch-guard: unknown label. Known labels:
 ${Object.keys(EXPLAIN).map((l) => `  ${l}`).join("\n")}
@@ -2049,6 +2405,9 @@ var FAIL_ARGS = `launch-guard: unrecognised or incomplete arguments.
 ${HINT}`;
 var FAIL_RUN = "launch-guard: the scan could not be completed.\n";
 var FAIL_GIT = "launch-guard: git was not found on this computer, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). Install git and run it again. `--pack` does not need git.\n";
+var FAIL_OWNER = "launch-guard: git refuses to read this repository because another user owns it, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). If you trust it, add its folder to git's `safe.directory` setting (`git config --global --add safe.directory <folder>`) and run it again.\n";
+var FAIL_REPO = "launch-guard: this folder has its own .git, but git cannot read it as a repository, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). `git status` in that folder shows why.\n";
+var FAIL_HISTORY = "launch-guard: none of the history could be read, so there is no report (exit code 2, not a pass). Stored commits are missing or damaged, git did not answer in time, or this is a partial clone without the old files. `git fsck` shows damage; for a partial clone, scan a full clone.\n";
 var FAIL_EXISTS = "launch-guard: that file already exists, so it was left unchanged.\n";
 var FAIL_IN_REPO = "launch-guard: the private list must live outside any git repository; choose another location.\n";
 var FAIL_INIT = "launch-guard: the template could not be written.\n";
@@ -2069,6 +2428,7 @@ var HOOK = [
   "# launch-guard pre-push hook. Save this as .git/hooks/pre-push and make it executable (chmod +x).",
   "# Replace the path with the place you keep launch-guard.mjs. Git runs hooks from the top of the repository.",
   "# Any non-zero result stops the push: 1 means a blocking finding, 2 means the tool could not run.",
+  "# No such file, because you run it with npx? Use this line instead of the last one: npx -y @voyageurworks/launch-guard-pack . --offline || exit 1",
   'node "/path/to/launch-guard.mjs" . --offline || exit 1',
   ""
 ].join("\n");
@@ -2157,18 +2517,18 @@ function parseArgs(argv) {
   return { help: false, hook: false, init, path: path ?? ".", list, offline, json, pack, failOn: failOn ?? "block", explain };
 }
 function insideGitRepo(p) {
-  let dir = dirname2(resolve3(p));
+  let dir = dirname4(resolve7(p));
   for (; ; ) {
-    if (existsSync5(join10(dir, ".git")))
+    if (existsSync5(join11(dir, ".git")))
       return true;
-    const up = dirname2(dir);
+    const up = dirname4(dir);
     if (up === dir)
       return false;
     dir = up;
   }
 }
 function initList(target, io) {
-  const file = resolve3(target);
+  const file = resolve7(target);
   if (existsSync5(file)) {
     io.err(FAIL_EXISTS);
     return 2;
@@ -2178,7 +2538,7 @@ function initList(target, io) {
     return 2;
   }
   try {
-    mkdirSync4(dirname2(file), { recursive: true });
+    mkdirSync4(dirname4(file), { recursive: true });
     writeFileSync3(file, TEMPLATE, { flag: "wx" });
   } catch {
     io.err(FAIL_INIT);
@@ -2196,29 +2556,26 @@ function initList(target, io) {
   return 0;
 }
 function isRepoRoot(root) {
+  const failed = existsSync5(join11(root, ".git")) ? "unreadable" : false;
   try {
-    const top = execFileSync5("git", ["rev-parse", "--show-toplevel"], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: GIT_QUICK_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim();
+    const top = git(root, ["rev-parse", "--show-toplevel"], { keepErrors: true }).trim();
     if (top === "")
-      return false;
+      return failed;
     const norm = (p) => {
-      const r = resolve3(realpathSync3.native(p));
+      const r = resolve7(realpathSync4.native(p));
       return process.platform === "win32" ? r.toLowerCase() : r;
     };
-    return norm(top) === norm(root);
-  } catch {
-    return false;
+    return norm(top) === norm(root) || failed;
+  } catch (err) {
+    const said = String(err?.stderr ?? "");
+    return failed && /dubious ownership|unsafe repository/.test(said) ? "other owner" : failed;
   }
 }
 function isReadableDir(p) {
   try {
     if (!statSync3(p).isDirectory())
       return false;
-    readdirSync3(p);
+    readdirSync4(p);
     return true;
   } catch {
     return false;
@@ -2228,6 +2585,7 @@ function note3(severity, label, file = "list") {
   return { category: "basics", severity, file, line: null, label, entry: null };
 }
 async function main(argv, io, scanners = REAL) {
+  hardenProcess();
   try {
     return await run(argv, io, scanners);
   } catch {
@@ -2238,9 +2596,9 @@ async function main(argv, io, scanners = REAL) {
     return 2;
   }
 }
-function gitAvailable() {
+function gitAvailable(root) {
   try {
-    execFileSync5("git", ["--version"], { stdio: "ignore", timeout: GIT_QUICK_TIMEOUT_MS });
+    git(root, ["--version"]);
     return true;
   } catch {
     return false;
@@ -2286,7 +2644,7 @@ async function run(argv, io, scanners) {
   }
   if (args.init !== void 0)
     return initList(args.init ?? defaultDenyListPath(), io);
-  const root = resolve3(args.path);
+  const root = resolve7(args.path);
   if (!isReadableDir(root)) {
     io.err(FAIL_PATH);
     return 2;
@@ -2295,7 +2653,7 @@ async function run(argv, io, scanners) {
   let entries = [];
   let listFile;
   const explicit = args.list !== null;
-  const file = explicit ? resolve3(args.list) : defaultDenyListPath();
+  const file = explicit ? resolve7(args.list) : defaultDenyListPath();
   if (explicit || existsSync5(file)) {
     const loaded = loadDenyList(file);
     if (loaded.problem !== null) {
@@ -2309,8 +2667,13 @@ async function run(argv, io, scanners) {
   } else {
     findings.push(note3("info", "checks skipped: no private list"));
   }
-  if (!args.pack && !gitAvailable()) {
+  if (!args.pack && !gitAvailable(root)) {
     io.err(FAIL_GIT);
+    return 2;
+  }
+  const isRoot = args.pack || (scanners.isRepoRoot?.(root) ?? true);
+  if (typeof isRoot === "string") {
+    io.err(isRoot === "other owner" ? FAIL_OWNER : FAIL_REPO);
     return 2;
   }
   if (args.pack) {
@@ -2329,9 +2692,15 @@ async function run(argv, io, scanners) {
     findings.push(...scanners.secrets(root, entries, files));
     if (entries.length > 0)
       findings.push(...scanners.terms(root, entries, listFile, files));
-    const isRoot = scanners.isRepoRoot?.(root) ?? true;
     if (isRoot) {
-      findings.push(...scanners.history(root, entries));
+      try {
+        findings.push(...scanners.history(root, entries));
+      } catch (err) {
+        if (!(err instanceof UnreadHistory))
+          throw err;
+        io.err(FAIL_HISTORY);
+        return 2;
+      }
       findings.push(...scanners.reachability(root, args.offline));
     } else {
       findings.push(note3("warn", "not a repository root", "repository"));
@@ -2354,6 +2723,7 @@ ${nextHints(findings.map((f) => f.label), code, { pack: args.pack }).map((line) 
 }
 
 // dist/main.js
+hardenProcess();
 process.stdout.on("error", () => void 0);
 process.stderr.on("error", () => void 0);
 process.exitCode = await main(process.argv.slice(2), {

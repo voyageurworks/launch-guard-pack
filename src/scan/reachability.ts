@@ -1,20 +1,13 @@
-import { execFileSync } from "node:child_process";
-import { GIT_HEAVY_TIMEOUT_MS, GIT_QUICK_TIMEOUT_MS, isTimeout } from "../gitTimeouts.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { git } from "../git.js";
+import { GIT_HEAVY_TIMEOUT_MS, isTimeout } from "../gitTimeouts.js";
 import type { Finding, Label, Severity } from "../types.js";
 
-const MAX_BUFFER = 64 * 1024 * 1024;
 const REMOTE_TIMEOUT_MS = 20_000;
-
-function git(root: string, args: string[], env?: Record<string, string>, timeout: number = GIT_QUICK_TIMEOUT_MS): string {
-  return execFileSync("git", ["-c", "core.quotePath=false", "-c", "core.fsmonitor=false", ...args], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: MAX_BUFFER,
-    stdio: ["ignore", "pipe", "ignore"],
-    ...(env ? { env: { ...process.env, ...env } } : {}),
-    timeout,
-  });
-}
+/** Without `ext` and other helper programs, and without the old unprotected `git`. */
+const REMOTE_PROTOCOLS = ["file", "http", "https", "ssh"];
 
 function finding(severity: Severity, file: string, label: Label): Finding {
   return { category: "reachability", severity, file, line: null, label, entry: null };
@@ -86,6 +79,37 @@ function userSshCommand(root: string): string {
   return "";
 }
 
+/** The address git would use for a remote; a folder is made absolute. Null when there is none. */
+function remoteUrl(root: string, remote: string): string | null {
+  const url = lines(git(root, ["config", "--get-all", `remote.${remote}.url`]))[0];
+  if (url === undefined) return null;
+  // A colon before the first slash means a web address or `host:path`; on Windows one letter before it is a drive.
+  const isFolder = !/^[^/]*:/.test(url) || (process.platform === "win32" && /^[a-z]:/i.test(url));
+  return isFolder ? resolve(root, url) : url;
+}
+
+/**
+ * The refs of each address. git starts in an empty folder outside any repository, so nothing in the scanned repository's config takes part:
+ * it could name programs, overwrite a file with cookies (`http.<url>.saveCookies`), send a file's cookies or a header, set a proxy, or
+ * replace the address. The user's own global settings still count. Null in place of a listing that could not be fetched.
+ */
+function listRemotes(root: string, urls: Array<string | null>, env: NodeJS.ProcessEnv): Array<string | null> {
+  const empty = mkdtempSync(join(tmpdir(), "lg-remote-"));
+  try {
+    const outside = { ...env, GIT_CEILING_DIRECTORIES: dirname(empty), GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_COMMON_DIR: undefined, GIT_INDEX_FILE: undefined, GIT_OBJECT_DIRECTORY: undefined, GIT_PREFIX: undefined };
+    return urls.map((url) => {
+      if (url === null) return null;
+      try {
+        return git(root, ["ls-remote", "--upload-pack=git-upload-pack", "--refs", "--", url], { cwd: empty, env: outside, timeout: REMOTE_TIMEOUT_MS });
+      } catch {
+        return null;
+      }
+    });
+  } finally {
+    rmSync(empty, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+}
+
 /**
  * Looks for old commits that may still be reachable after a rewrite: refs/original (block), unreachable-but-present
  * commits and blobs (warn only: staging, amend, rebase and stash leave them in the object store, and a push does
@@ -129,7 +153,7 @@ export function checkReachability(root: string, options: { offline?: boolean } =
   });
 
   try {
-    const fsck = lines(git(root, ["fsck", "--unreachable", "--no-reflogs", "--no-progress"], undefined, GIT_HEAVY_TIMEOUT_MS));
+    const fsck = lines(git(root, ["fsck", "--unreachable", "--no-reflogs", "--no-progress"], { timeout: GIT_HEAVY_TIMEOUT_MS }));
     let n = 0;
     for (const line of fsck) {
       const type = line.split(" ")[1];
@@ -158,25 +182,26 @@ export function checkReachability(root: string, options: { offline?: boolean } =
     return out;
   }
 
-  const env = remoteEnv(userSshCommand(root), process.env.GIT_SSH ?? "");
+  // A shorter list of the user's own still counts.
+  const allowed = process.env.GIT_ALLOW_PROTOCOL?.split(":");
+  const protocols = REMOTE_PROTOCOLS.filter((p) => allowed?.includes(p) ?? true).join(":") || "none";
+  const env = { ...remoteEnv(userSshCommand(root), process.env.GIT_SSH ?? ""), GIT_ALLOW_PROTOCOL: protocols };
+  const urls = remotes.map((remote) => {
+    try {
+      return remoteUrl(root, remote);
+    } catch {
+      return null;
+    }
+  });
   let unchecked = false;
   let n = 0;
-  for (const remote of remotes) {
-    try {
-      const listing = git(
-        root,
-        ["-c", "credential.helper=", "-c", "protocol.ext.allow=never", "ls-remote", "--refs", "--", remote],
-        env,
-        REMOTE_TIMEOUT_MS,
-      );
-      for (const l of lines(listing)) {
-        const ref = l.split("\t")[1] ?? "";
-        if (ref.startsWith("refs/pull/") || ref.startsWith("refs/merge-requests/")) {
-          out.push(finding("block", `remote ref #${++n}`, "recommend a fresh repository"));
-        }
+  for (const listing of listRemotes(root, urls, env)) {
+    if (listing === null) unchecked = true;
+    for (const l of lines(listing ?? "")) {
+      const ref = l.split("\t")[1] ?? "";
+      if (ref.startsWith("refs/pull/") || ref.startsWith("refs/merge-requests/")) {
+        out.push(finding("block", `remote ref #${++n}`, "recommend a fresh repository"));
       }
-    } catch {
-      unchecked = true;
     }
   }
   if (unchecked) out.push(finding("info", "remote", "remote not checked"));

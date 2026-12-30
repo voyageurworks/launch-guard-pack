@@ -44,6 +44,8 @@ Each finding shows a level, a category, a location (file and line), a fixed labe
 - `submodule not scanned` (an info): the repository has submodules, which are separate repositories. Suggest running the tool inside each one.
 - `unreachable object` (a warn, one line with a count): staging, amend, rebase and stash leave these in git; they are local and not pushed. To clear them, run `git reflog expire --expire-unreachable=now --all` and then `git gc --prune=now` (`git gc` alone keeps commits the reflog still references, such as those left by an amend or rebase). It is a prompt to check, not proof of a leak.
 - `remote not checked`: the hidden pull-request ref check may not run for private HTTPS remotes, because the tool never prompts for credentials. Suggest running it from a shell where git already has credentials, or, if the repo was ever pushed with sensitive content, treating it as needing a fresh repository.
+- Exit code 2 with "another user owns it", "git cannot read it" or "none of the history could be read": there is no report, and it is not a pass. Tell the user; do not change git's `safe.directory` setting for them.
+- `history incomplete` (an info): part of the history was not read, for example in a shallow or partial clone. Say so when you report a PASS, and suggest scanning a full clone.
 - `not a repository root`: the folder is a plain folder or a subfolder of another repository, so history and old-commit checks were skipped. Rerun on the repository's top folder.
 - Findings in test files are only lowered for secrets and profile paths; list matches (personal, restricted, paths) always stay block.
 - Rerun the tool after the user's fixes and report the new RESULT line.

@@ -1,8 +1,7 @@
-import { execFileSync } from "node:child_process";
 import type { Dirent } from "node:fs";
 import { closeSync, existsSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
-import { GIT_QUICK_TIMEOUT_MS } from "./gitTimeouts.js";
+import { git } from "./git.js";
 
 export interface RepoFile {
   path: string;
@@ -38,13 +37,7 @@ function hasNul(file: string): boolean {
 function gitPaths(root: string): string[] | null {
   if (!existsSync(join(root, ".git"))) return null;
   try {
-    const out = execFileSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-      cwd: root,
-      encoding: "utf8",
-      maxBuffer: 256 * 1024 * 1024,
-      timeout: GIT_QUICK_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
+    const out = git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
     return [...new Set(out.split("\0").filter((p) => p !== ""))];
   } catch {
     return null;

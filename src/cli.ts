@@ -1,11 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { defaultDenyListPath, displayPath, loadDenyList } from "./denylist.js";
 import type { DenyEntry } from "./denylist.js";
-import { GIT_QUICK_TIMEOUT_MS } from "./gitTimeouts.js";
 import { isEnvFile, listRepoFiles } from "./files.js";
 import type { RepoFile } from "./files.js";
+import { git, hardenProcess } from "./git.js";
 import { EXPLAIN, explainLabel } from "./explain.js";
 import { runNpmPack } from "./pack/build.js";
 import { scanPackage } from "./pack/run.js";
@@ -13,7 +12,7 @@ import { renderJson, renderReport, exitCode } from "./report.js";
 import type { FailOn } from "./report.js";
 import { skippedNotes } from "./skipped.js";
 import { scanBasics } from "./scan/basics.js";
-import { scanHistory } from "./scan/history.js";
+import { scanHistory, UnreadHistory } from "./scan/history.js";
 import { checkReachability } from "./scan/reachability.js";
 import { scanSecrets } from "./scan/secrets.js";
 import { scanTerms } from "./scan/terms.js";
@@ -34,8 +33,8 @@ export interface Scanners {
   history(root: string, entries: DenyEntry[]): Finding[];
   reachability(root: string, offline: boolean): Finding[];
   basics(root: string, entries: DenyEntry[], files?: RepoFile[]): Finding[];
-  /** True when `root` is the top level of a git working tree. Optional: a scanner set without it counts as a root. */
-  isRepoRoot?(root: string): boolean;
+  /** True when `root` is the top level of a git working tree; a word when git cannot read the repository there. Optional: a scanner set without it counts as a root. */
+  isRepoRoot?(root: string): boolean | "other owner" | "unreadable";
   /** Builds the tarball `--pack` inspects: `npm pack` for the project in `cwd`, written into `destDir`. Null on any failure. Optional: the real one is the default. */
   pack?(cwd: string, destDir: string): string | null;
 }
@@ -88,7 +87,7 @@ const USAGE = [
 ].join("\n");
 
 /** Written here because the one-file skill bundle has no package.json beside it; a test keeps the two equal. */
-const VERSION = "0.2.6";
+const VERSION = "0.2.7";
 
 const HINT = "Usage: launch-guard setup | launch-guard [path] [--list <file>] [--offline] [--json] [--pack] [--fail-on <block|warn>] [--init-list [file]] [--print-hook] [--explain <label>] [--help]\n";
 const FAIL_LABEL = `launch-guard: unknown label. Known labels:\n${Object.keys(EXPLAIN).map((l) => `  ${l}`).join("\n")}\n`;
@@ -99,6 +98,11 @@ const FAIL_LIST = "launch-guard: the private list is missing, unreadable or inva
 const FAIL_ARGS = `launch-guard: unrecognised or incomplete arguments.\n${HINT}`;
 const FAIL_RUN = "launch-guard: the scan could not be completed.\n";
 const FAIL_GIT = "launch-guard: git was not found on this computer, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). Install git and run it again. `--pack` does not need git.\n";
+
+const FAIL_OWNER = "launch-guard: git refuses to read this repository because another user owns it, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). If you trust it, add its folder to git's `safe.directory` setting (`git config --global --add safe.directory <folder>`) and run it again.\n";
+const FAIL_REPO = "launch-guard: this folder has its own .git, but git cannot read it as a repository, so the history cannot be checked and nothing was scanned (exit code 2, not a pass). `git status` in that folder shows why.\n";
+
+const FAIL_HISTORY = "launch-guard: none of the history could be read, so there is no report (exit code 2, not a pass). Stored commits are missing or damaged, git did not answer in time, or this is a partial clone without the old files. `git fsck` shows damage; for a partial clone, scan a full clone.\n";
 
 const FAIL_EXISTS = "launch-guard: that file already exists, so it was left unchanged.\n";
 const FAIL_IN_REPO = "launch-guard: the private list must live outside any git repository; choose another location.\n";
@@ -123,6 +127,7 @@ const HOOK = [
   "# launch-guard pre-push hook. Save this as .git/hooks/pre-push and make it executable (chmod +x).",
   "# Replace the path with the place you keep launch-guard.mjs. Git runs hooks from the top of the repository.",
   "# Any non-zero result stops the push: 1 means a blocking finding, 2 means the tool could not run.",
+  "# No such file, because you run it with npx? Use this line instead of the last one: npx -y @voyageurworks/launch-guard-pack . --offline || exit 1",
   'node "/path/to/launch-guard.mjs" . --offline || exit 1',
   "",
 ].join("\n");
@@ -254,23 +259,23 @@ function initList(target: string, io: Io): 0 | 2 {
   return 0;
 }
 
-/** True when `root` is the top level of a git working tree (not a subfolder of one, not a plain folder). */
-function isRepoRoot(root: string): boolean {
+/**
+ * True when `root` is the top level of a git working tree, false for a subfolder of one or a plain folder. A folder with its own `.git`
+ * that git will not read is neither: "other owner" when git refuses it because another user owns it, else "unreadable".
+ */
+function isRepoRoot(root: string): boolean | "other owner" | "unreadable" {
+  const failed = existsSync(join(root, ".git")) ? "unreadable" : false;
   try {
-    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd: root,
-      encoding: "utf8",
-      timeout: GIT_QUICK_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    if (top === "") return false;
+    const top = git(root, ["rev-parse", "--show-toplevel"], { keepErrors: true }).trim();
+    if (top === "") return failed;
     const norm = (p: string): string => {
       const r = resolve(realpathSync.native(p));
       return process.platform === "win32" ? r.toLowerCase() : r;
     };
-    return norm(top) === norm(root);
-  } catch {
-    return false;
+    return norm(top) === norm(root) || failed;
+  } catch (err) {
+    const said = String((err as { stderr?: unknown } | null)?.stderr ?? "");
+    return failed && /dubious ownership|unsafe repository/.test(said) ? "other owner" : failed;
   }
 }
 
@@ -293,6 +298,7 @@ function note(severity: Finding["severity"], label: Finding["label"], file = "li
  * The fixed failure message is best effort, since the stream that failed may be the one it is written to.
  */
 export async function main(argv: string[], io: Io, scanners: Scanners = REAL): Promise<0 | 1 | 2> {
+  hardenProcess();
   try {
     return await run(argv, io, scanners);
   } catch {
@@ -306,9 +312,9 @@ export async function main(argv: string[], io: Io, scanners: Scanners = REAL): P
 }
 
 /** Whether the git program can be started at all (a missing git makes the history check impossible, which is not the same as a plain folder). */
-function gitAvailable(): boolean {
+function gitAvailable(root: string): boolean {
   try {
-    execFileSync("git", ["--version"], { stdio: "ignore", timeout: GIT_QUICK_TIMEOUT_MS });
+    git(root, ["--version"]);
     return true;
   } catch {
     return false;
@@ -377,8 +383,13 @@ async function run(argv: string[], io: Io, scanners: Scanners): Promise<0 | 1 | 
   }
 
   // A repository scan that cannot read history must not look like a pass to a hook or a CI job: it stops with "could not run".
-  if (!args.pack && !gitAvailable()) {
+  if (!args.pack && !gitAvailable(root)) {
     io.err(FAIL_GIT);
+    return 2;
+  }
+  const isRoot = args.pack || (scanners.isRepoRoot?.(root) ?? true);
+  if (typeof isRoot === "string") {
+    io.err(isRoot === "other owner" ? FAIL_OWNER : FAIL_REPO);
     return 2;
   }
 
@@ -398,9 +409,14 @@ async function run(argv: string[], io: Io, scanners: Scanners): Promise<0 | 1 | 
     const files = scanners.listFiles(root);
     findings.push(...scanners.secrets(root, entries, files));
     if (entries.length > 0) findings.push(...scanners.terms(root, entries, listFile, files));
-    const isRoot = scanners.isRepoRoot?.(root) ?? true;
     if (isRoot) {
-      findings.push(...scanners.history(root, entries));
+      try {
+        findings.push(...scanners.history(root, entries));
+      } catch (err) {
+        if (!(err instanceof UnreadHistory)) throw err;
+        io.err(FAIL_HISTORY);
+        return 2;
+      }
       findings.push(...scanners.reachability(root, args.offline));
     } else {
       // History and reachability would run against a parent repository (or none), so they are skipped and the gap is shown.

@@ -92,7 +92,7 @@ An allow-list (`files`) is safer than a deny-list (`.npmignore`): a new file is 
 
 ## What this does not cover
 
-- It checks the package as `npm pack` would build it (it runs `npm pack --ignore-scripts`). If your published files are made by a `prepack` or `build` step, run that step first, or the report will not describe what you really ship.
+- It checks the package as `npm pack` would build it (it runs `npm pack --ignore-scripts`). If your published files are made by a `prepack` or `build` step, run that step first, or the report will not describe what you really ship. From 0.2.7, a missing `bin` or `main` file shows as `program file missing from package`.
 - npm only; it does not compare with what is already published and uses no network.
 - The secret check looks for known key formats and long random-looking values next to words like key or token. A secret with no hint beside it is not found. Use a general scanner too; see [Next to gitleaks and TruffleHog](../README.md#next-to-gitleaks-and-trufflehog).
 - Your own words (names, an address, a school) are only checked if you create a private list: [Your private list](../README.md#your-private-list).

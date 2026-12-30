@@ -152,6 +152,55 @@ describe("scanPackageManifest", () => {
     expect(manifest("{ not json")).toEqual([]);
   });
 
+  describe("program files", () => {
+    const shipped = (fields: object, files: string[]) =>
+      pick(scanPackageManifest(pkg({ "package.json": JSON.stringify({ files: ["dist"], ...fields }), ...Object.fromEntries(files.map((f) => [f, "1"])) }), pkg({ "p.txt": "p" })));
+    const missing = ["warn:program file missing from package:package.json"];
+
+    it.each([
+      ["a bin path as text", { bin: "dist/main.js" }],
+      ["a bin map", { bin: { a: "./dist/main.js", b: "dist/other.js" } }],
+      ["main", { main: "dist/index.js" }],
+      ["a bin outside the package", { bin: "../outside.js" }],
+      ["a bin that is a folder", { bin: "dist" }],
+      ["main, with only a stylesheet from the same build folder there", { main: "dist/index.js" }],
+      ["main in the top folder, which the files list names", { files: ["dist", "index.js"], main: "index.js" }],
+    ])("warns once when %s is not in the package", (_name, fields) => {
+      expect(shipped(fields, ["dist/readme.txt", "dist/x.css"])).toEqual(missing);
+    });
+
+    it.each([
+      ["nothing but a readme beside it", ["README.md"]],
+      ["nothing but the usual texts beside it", ["readme.markdown", "CHANGELOG.md", "LICENSE.md", "SECURITY.md"]],
+      ["the source it is built from", ["index.ts", "style.css"]],
+      ["another script", ["lib/a.mjs", "style.css"]],
+      ["a stylesheet only inside a bundled dependency", ["node_modules/a/a.css"]],
+    ])("warns about a missing main in the top folder with %s", (_name, files) => {
+      expect(shipped({ main: "index.js" }, files)).toEqual(missing);
+    });
+
+    it.each([
+      ["bin and main that ship", { bin: { a: "./dist/main.js" }, main: "dist/index.js" }, ["dist/main.js", "dist/index.js"]],
+      ["main without its ending", { main: "./dist/index" }, ["dist/index.js"]],
+      ["main that names a folder", { main: "dist" }, ["dist/index.js"]],
+      ["a missing main with an index.js that Node uses instead", { main: "dist/gone.js" }, ["index.js"]],
+      ["a program that ships beside the unused main that npm init writes", { bin: "dist/main.js", main: "index.js" }, ["dist/main.js"]],
+      ["a stale main beside exports", { exports: "./dist/a.js", main: "index.js" }, ["dist/a.js"]],
+      ["a stylesheet package with the main that npm init wrote", { main: "index.js" }, ["dist/x.css"]],
+      ["a stylesheet package with another left-over main", { main: "./gulpfile.js" }, ["scss/_x.scss", "dist/x.css"]],
+      ["a package of fonts, images or data with a left-over main", { main: "index.js" }, ["a.woff2", "b.svg", "tsconfig.base.json"]],
+      ["a package of Markdown files with a left-over main", { main: "index.js" }, ["README.md", "skills/a/SKILL.md"]],
+      ["a package that names its stylesheet", { main: "dist/index.js", style: "dist/x.css" }, ["dist/x.css"]],
+      ["a package that only ships types", { types: "dist/a.d.ts", main: "index.js" }, ["dist/a.d.ts"]],
+      ["a bin written with a leading slash, which npm accepts", { bin: "/dist/main.js" }, ["dist/main.js"]],
+      ["no main and no bin", {}, []],
+      ["values that are not text", { bin: { a: 3 }, main: ["x"] }, []],
+      ["an empty bin and main", { bin: "", main: "" }, []],
+    ])("is quiet about %s", (_name, fields, files) => {
+      expect(shipped(fields, files)).toEqual([]);
+    });
+  });
+
   it("treats a non-array files value as no files list", () => {
     expect(pick(manifest('{"files":"dist"}'))).toEqual(["warn:no files list in package:package.json"]);
   });

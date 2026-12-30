@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { main } from "./cli.js";
+import { hardenProcess } from "./git.js";
+
+hardenProcess();
 
 // A closed pipe must not turn into an uncaught error (and a stack trace); main still decides the exit code.
 process.stdout.on("error", () => undefined);

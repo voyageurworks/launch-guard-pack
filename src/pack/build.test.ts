@@ -1,7 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeDir } from "../testRepos.js";
 import { NPM_OK } from "../testNpm.js";
 import { runNpmPack } from "./build.js";
@@ -120,12 +119,17 @@ describe.skipIf(!NPM_OK)("runNpmPack (needs npm on PATH)", () => {
     it(
       "removes its temporary copy afterwards",
       () => {
-        const before = readdirSync(tmpdir()).filter((n) => n.startsWith("lg-packsrc-"));
         const src = dir("lg-src-", { "package.json": JSON.stringify({ name: "demo", version: "1.0.0", scripts }), "index.js": "1" });
         const out = dir("lg-out-");
-        expect(runNpmPack(src.root, out.root)).not.toBeNull();
-        const after = readdirSync(tmpdir()).filter((n) => n.startsWith("lg-packsrc-"));
-        expect(after).toEqual(before);
+        // A temporary folder of its own, because other tests pack at the same time.
+        const tmp = dir("lg-tmp-");
+        for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, tmp.root);
+        try {
+          expect(runNpmPack(src.root, out.root)).not.toBeNull();
+          expect(readdirSync(tmp.root).filter((n) => n.startsWith("lg-"))).toEqual([]);
+        } finally {
+          vi.unstubAllEnvs();
+        }
       },
       SLOW,
     );

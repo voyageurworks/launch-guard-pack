@@ -16,3 +16,10 @@ describe("--version", () => {
     }
   });
 });
+
+it("the Claude Code plugin has the version of the package", () => {
+  const read = <T>(file: string) => JSON.parse(readFileSync(join(root, file), "utf8")) as T;
+  const { version } = read<{ version: string }>("package.json");
+  expect(read<{ version: string }>(".claude-plugin/plugin.json").version).toBe(version);
+  expect(read<{ plugins: { version: string }[] }>(".claude-plugin/marketplace.json").plugins.map((p) => p.version)).toEqual([version]);
+});

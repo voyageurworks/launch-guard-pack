@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadDenyList } from "../denylist.js";
 import { makeDir, makeRepo, shallowClone } from "../testRepos.js";
-import { authorEmails, scanHistory } from "./history.js";
+import { authorEmails, scanHistory, UnreadHistory } from "./history.js";
 
 const SLOW = 120_000;
 // Fake keys are built by concatenation so this file holds nothing key-shaped.
@@ -136,10 +136,11 @@ describe("scanHistory", () => {
     }
   }, SLOW);
 
-  it("a folder that is not a git repo reports info, never an error message", () => {
+  it("a folder that is not a git repo is an error without any detail", () => {
     const d = makeDir();
     try {
-      expect(scanHistory(d.root, []).map((f) => [f.severity, f.label])).toEqual([["info", "history incomplete"]]);
+      expect(() => scanHistory(d.root, [])).toThrow(new UnreadHistory());
+      expect(new UnreadHistory().message).toBe("");
     } finally {
       d.cleanup();
     }
@@ -257,6 +258,35 @@ describe("authorEmails", () => {
       const found = scanHistory(repo.root, []).filter((f) => f.label === "author email in commits");
       expect(found.map((f) => f.file)).toEqual(["2 addresses in 3 commits"]);
       expect(JSON.stringify(found)).not.toMatch(/sentinel|person|other/i);
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("counts an address in a co-author or sign-off line, which a squash merge adds by itself", () => {
+    const repo = makeRepo();
+    try {
+      const at = "@";
+      repo.commit(`tidy\n\nCo-authored-by: Test Bot <123+bot${at}users.noreply.github.com>`, { "a.txt": "a" });
+      repo.commit(`bump\n\nSigned-off-by: dependabot[bot] <support${at}github.com>\nCo-authored-by: Cursor <cursoragent${at}cursor.com>`, { "a.txt": "e" });
+      repo.commit(`mention ${real("prose").email} in a sentence`, { "a.txt": "b" });
+      expect(authorEmails(repo.root)).toBeNull();
+      repo.commit(`merge\n\nbody text\n\nCo-authored-by: Test Person <${real("person").email}>`, { "a.txt": "c" });
+      repo.commit(`fix\n\nSigned-off-by: Test Person <${real("Person").email}>\nco-authored-by: Other <${real("other").email}>`, { "a.txt": "d" });
+      expect(authorEmails(repo.root)?.file).toBe("2 addresses in 2 commits");
+    } finally {
+      repo.cleanup();
+    }
+  }, SLOW);
+
+  it("finds those lines anywhere in a message and ignores other lines that hold an address", () => {
+    const repo = makeRepo();
+    try {
+      repo.commit(`one\n\nMessage-ID: <${real("mail-id").email}>\nReported-by: Someone <${real("reporter").email}>`, { "a.txt": "a" });
+      expect(authorEmails(repo.root)).toBeNull();
+      repo.commit(`squash\n\n* first\n\nCo-authored-by: Test Person <${real("person").email}>\n\n* second change`, { "a.txt": "b" });
+      repo.commit(`plain\n\nSigned-off-by: ${real("other").email}`, { "a.txt": "c" });
+      expect(authorEmails(repo.root)?.file).toBe("2 addresses in 2 commits");
     } finally {
       repo.cleanup();
     }

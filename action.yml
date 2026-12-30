@@ -34,6 +34,8 @@ runs:
         LG_PACK: ${{ inputs.pack }}
         LG_FAIL_ON: ${{ inputs.fail-on }}
         LG_VERSION: ${{ inputs.version }}
+        # On Windows, never start a program from the checked-out folder just because it has the right name.
+        NoDefaultCurrentDirectoryInExePath: "1"
       run: |
         set -euo pipefail
         major="$(node -p "process.versions.node.split('.')[0]")"
@@ -44,12 +46,17 @@ runs:
         case "$LG_FAIL_ON" in block|warn) ;; *) echo "::error::fail-on must be block or warn."; exit 2 ;; esac
         case "$LG_PACK" in true|false) ;; *) echo "::error::pack must be true or false."; exit 2 ;; esac
         # A CI runner has no private list and nothing to gain from the remote check, so always run offline.
-        args=("$LG_PATH" --offline --fail-on "$LG_FAIL_ON")
+        target="$(node -p 'require("node:path").resolve(process.env.LG_PATH)')"
+        args=("$target" --offline --fail-on "$LG_FAIL_ON")
         if [ "$LG_PACK" = "true" ]; then args+=(--pack); fi
         report="${RUNNER_TEMP:-/tmp}/launch-guard-report.txt"
         code=0
+        # npm starts in an empty folder: in the checked-out one, its .npmrc, package.json and node_modules could choose what runs here.
+        start="$(mktemp -d "${RUNNER_TEMP:-/tmp}/launch-guard.XXXXXX")"
+        echo '{}' > "$start/package.json"
         # npm exec takes a registry spec; npx would also work but npm exec keeps the argument list unambiguous.
-        npm exec --yes --package="@voyageurworks/launch-guard-pack@${LG_VERSION}" -- launch-guard "${args[@]}" 2>&1 | tee "$report" || code=${PIPESTATUS[0]}
+        (cd "$start" && npm exec --yes --package="@voyageurworks/launch-guard-pack@${LG_VERSION}" -- launch-guard "${args[@]}") 2>&1 | tee "$report" || code=${PIPESTATUS[0]}
+        rm -rf "$start" || true
         if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
           { echo '### launch-guard'; echo; echo '```text'; cat "$report"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         fi
