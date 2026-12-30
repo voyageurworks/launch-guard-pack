@@ -18,6 +18,8 @@ You need Node 22 or newer and nothing else. It never edits the repository, and t
 
 ## What it looks like
 
+<img src=".github/brand/demo.gif" width="100%" alt="A terminal: a repository where a key was deleted in the last commit. launch-guard still finds it in an older commit, names the commit, file and line, and says FAIL. The key itself is not shown.">
+
 Real output (launch-guard-pack 0.2.5, 2026-11-22, no private list created yet) on a throwaway repository whose `app.js` holds a fake AWS-style key:
 
 ```text
